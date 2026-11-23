@@ -64,6 +64,18 @@
     const dur = end - start;
     const mode = seg.mode || 'queue';
 
+    if (mode === 'percussion') {
+      const age = t - start;
+      if (age < 0 || t >= end) return null;
+      const impact = Math.exp(-age / 0.10);
+      const fadeOut = smooth((end - t) / Math.min(0.18, dur * 0.22));
+      return {
+        offsetY: -8 * impact,
+        scale: 1 + 0.098 * impact,
+        opacity: (0.86 + 0.14 * smooth(age / 0.07)) * fadeOut
+      };
+    }
+
     if (mode === 'queue') {
       const enterLead = 0.28;
       const exitTail = 0.40;

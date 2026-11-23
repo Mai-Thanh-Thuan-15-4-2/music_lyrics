@@ -61,7 +61,7 @@
 
   // 2026-11-07: Khách hàng muốn có tùy chọn 'none' (Không dùng hiệu ứng) và kiểu chạy chữ 'queue' (cuộn hàng đợi: từ dưới nhỏ lên giữa to rồi lên trên nhỏ lại biến mất); trước đó thiếu 'none' và 'queue' nên bắt buộc chọn hiệu ứng cũ, do đó cần bổ sung 'none' và 'queue' vào VALID_WEATHERS / VALID_MODES và đặt 'queue' làm mặc định.
   const VALID_WEATHERS = ['none', 'galaxy', 'sun', 'snow', 'rain', 'petal'];
-  const VALID_MODES = ['queue', 'bounce', 'soft', 'slide', 'none', 'poem'];
+  const VALID_MODES = ['queue', 'bounce', 'soft', 'slide', 'none', 'poem', 'percussion'];
 
   const DEFAULT = {
     weather: 'galaxy',
@@ -125,6 +125,7 @@
     audioURL = null,
     activeAudioBlob = null,
     audioReady = false;
+  let imageRequest = 0;
   let pcmBuffer = null,
     pcmReady = false,
     pcmSource = null,
@@ -1013,10 +1014,15 @@
 
   function useImage(file, opts = {}) {
     if (!file) return;
+    const request = ++imageRequest;
     const name = opts.name || file.name || 'background.png';
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
+      if (request !== imageRequest) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       if (imageURL) URL.revokeObjectURL(imageURL);
       imageURL = url;
       background = img;
@@ -1319,9 +1325,10 @@
 
   // 2026-11-15: Khách hàng phản hồi nền bị tĩnh quá chán nhưng trước đó nếu giật theo beat lại khó chịu; nên giữ chuyển động trôi chậm điện ảnh rất êm (zoom 1.02 + 0.004*sin) không bị giật cục theo trống mà khung hình vẫn có sức sống.
   function drawBackground(t) {
+    const audioPulse = data.backgroundPulse?.enabled ? SongPulse.level(data, t) : 0;
     if (background) {
       const srcCanvas = getScaledBackground() || background;
-      const zoom = 1.02 + 0.004 * Math.sin(t * 0.14);
+      const zoom = 1.02 + 0.004 * Math.sin(t * 0.14) + audioPulse * (Number(data.backgroundPulse?.zoom) || 0);
       const w = W * zoom,
         h = H * zoom;
       const x = (W - w) / 2 + Math.sin(t * 0.11) * 4;
@@ -1329,6 +1336,8 @@
       ctx.drawImage(srcCanvas, x, y, w, h);
       drawWaterMotion(t,x,y,w,h);
       drawSettingSun(t,x,y,w,h);
+    } else if (data.motionTheme === 'percussion') {
+      drawPercussionBackdrop(t);
     } else {
       // Deep Space Galaxy Nebula Default Scene
       const sky = ctx.createLinearGradient(0, 0, W * 0.35, H);
@@ -1386,13 +1395,30 @@
       ctx.fill();
     }
 
-    ctx.fillStyle = `rgba(4, 6, 18, ${Number(data.dim) / 100})`;
+    ctx.fillStyle = `rgba(4, 6, 18, ${Math.max(0, Number(data.dim) / 100 * (1 - audioPulse * (Number(data.backgroundPulse?.dimRelief) || 0)))})`;
     ctx.fillRect(0, 0, W, H);
     const vignette = ctx.createRadialGradient(W * 0.5, H * 0.45, H * 0.08, W * 0.5, H * 0.45, H * 0.85);
     vignette.addColorStop(0, 'rgba(0,0,0,0)');
     vignette.addColorStop(1, data.backgroundStyle==='illustrated' ? 'rgba(4,5,16,.12)' : 'rgba(4,5,16,.65)');
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, W, H);
+    const focus = data.titleBackdrop;
+    if (focus?.enabled && t >= focus.start && t < focus.end) {
+      const fade = v => { v = Math.max(0, Math.min(1, v)); return v * v * (3 - 2 * v); };
+      const seconds = Math.max(.1, Number(focus.fadeDuration) || .55);
+      const envelope = fade((t - focus.start) / seconds) * fade((focus.end - t) / seconds);
+      const opacity = Math.min(.85, Math.max(0, Number(focus.opacity) || 0)) * envelope;
+      if (focus.style === 'center-spotlight') {
+        const center = Math.min(opacity, Math.max(0, Number(focus.centerOpacity) || 0) * envelope);
+        const x = W * (Number(focus.centerX) || .5), y = H * (Number(focus.centerY) || .55);
+        const shade = ctx.createRadialGradient(x, y, H * .10, x, y, W * .58);
+        shade.addColorStop(0, 'rgba(0,0,0,' + center + ')');
+        shade.addColorStop(.40, 'rgba(0,0,0,' + (center + (opacity - center) * .20) + ')');
+        shade.addColorStop(1, 'rgba(0,0,0,' + opacity + ')');
+        ctx.fillStyle = shade;
+      } else ctx.fillStyle = 'rgba(0,0,0,' + opacity + ')';
+      ctx.fillRect(0, 0, W, H);
+    }
   }
 
   function drawWeather(t) {
@@ -1651,7 +1677,33 @@
     return art;
   }
 
-  function renderLyricSegment(seg, prevSeg, nextSeg, t) {
+  const MIN_BACKING_DISPLAY = 0.7;
+  const BACKING_DISSOLVE_DURATION = 0.24;
+
+  function splitBackingVocals(seg) {
+    const groups = [...seg.text.matchAll(/\(([^()]+)\)/g)];
+    if (!groups.length) return { main: seg, backing: [] };
+
+    const tokens = [...seg.text.matchAll(/\S+/g)];
+    const words = seg.words?.length === tokens.length ? seg.words : null;
+    const step = (seg.end - seg.start) / tokens.length;
+    const backingIndexes = new Set();
+    const backing = groups.map(group => {
+      const first = tokens.findIndex(token => token.index + token[0].length > group.index);
+      const after = group.index + group[0].length;
+      let last = first;
+      while (last + 1 < tokens.length && tokens[last + 1].index < after) last++;
+      for (let i = first; i <= last; i++) backingIndexes.add(i);
+      const start = clamp(Number(words?.[first]?.start ?? (seg.start + first * step)), seg.start, seg.end);
+      const end = clamp(Number(words?.[last]?.end ?? (seg.start + (last + 1) * step)), start, seg.end);
+      return { text: group[1].trim(), start, end: Math.max(start + MIN_BACKING_DISPLAY, end) };
+    });
+    const text = seg.text.replace(/\([^()]+\)/g, ' ').replace(/\s+/g, ' ').trim();
+    const mainWords = words?.filter((_, index) => !backingIndexes.has(index));
+    return { main: { ...seg, text, words: mainWords }, backing };
+  }
+
+  function renderLyricSegment(seg, t, centered = false) {
     // Reject inactive cues before measuring or rasterizing any text.
     const activeMode = seg.songPart === 2 && VALID_MODES.includes(seg.mode)
       ? seg.mode
@@ -1659,10 +1711,19 @@
       ? data.lyricMode
       : (seg.mode || 'queue');
     const dir = seg.songPart === 2 ? 'down' : data.lyricDirection;
-    const motion = NebulaMotion.state({ ...seg, mode: activeMode }, t, NebulaMotion.beatBreath(data.beatEffect,t), dir);
+    const motion = centered
+      ? centeredVocalMotion(seg, t)
+      : NebulaMotion.state({ ...seg, mode: activeMode }, t, NebulaMotion.beatBreath(data.beatEffect,t), dir);
     if (!motion) return null;
     const art = createLyricArtwork(seg);
     return {...motion, art, lines:[art.label], size:art.size, lineHeight:art.size*1.4, activeNow:true, priority:100};
+  }
+
+  function centeredVocalMotion(seg, t) {
+    if (t < seg.start || t >= seg.end) return null;
+    const fadeIn = smooth((t - seg.start) / 0.09);
+    const fadeOut = smooth((seg.end - t) / 0.12);
+    return { scale: 0.985 + 0.015 * fadeIn, opacity: (0.78 + 0.22 * fadeIn) * fadeOut };
   }
 
   // Beat envelopes use the audio timeline, so preview, seeking and export agree.
@@ -1705,7 +1766,362 @@
     return attack * Math.exp(-elapsed / 0.14) * beat.strength * effect.amount;
   }
 
+  function drawPercussionBackdrop(t) {
+    const sky = ctx.createLinearGradient(0, 0, W * 0.24, H);
+    sky.addColorStop(0, '#100e11');
+    sky.addColorStop(0.58, '#1c1012');
+    sky.addColorStop(1, '#351816');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, H);
+
+    const glowX = W * 0.5 + 92 * Math.sin(t * 0.1);
+    const glowY = H * 0.92;
+    const glow = ctx.createRadialGradient(glowX, glowY, 22, glowX, glowY, W * 0.62);
+    glow.addColorStop(0, 'rgba(202, 72, 25, .33)');
+    glow.addColorStop(0.43, 'rgba(126, 38, 23, .12)');
+    glow.addColorStop(1, 'rgba(126, 38, 23, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.strokeStyle = 'rgba(244, 189, 128, .036)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = -H; x < W; x += 28) {
+      ctx.moveTo(x, H);
+      ctx.lineTo(x + H, 0);
+    }
+    ctx.stroke();
+  }
+
+  let percussionMortar;
+
+  function buildPercussionMortar() {
+    function paint(width, height, originX, originY, painter) {
+      const image = document.createElement('canvas');
+      image.width = width * 2;
+      image.height = height * 2;
+      const art = image.getContext('2d');
+      art.setTransform(2, 0, 0, 2, originX * 2, originY * 2);
+      painter(art);
+      return image;
+    }
+
+    const body = paint(292, 144, 146, 31, art => {
+      const shadow = art.createRadialGradient(0, 0, 8, 0, 0, 126);
+      shadow.addColorStop(0, 'rgba(8, 4, 7, .77)');
+      shadow.addColorStop(1, 'rgba(8, 4, 7, 0)');
+      art.save();
+      art.translate(0, 88);
+      art.scale(1, 0.18);
+      art.fillStyle = shadow;
+      art.fillRect(-126, -126, 252, 252);
+      art.restore();
+
+      const foot = art.createLinearGradient(-63, 0, 63, 0);
+      foot.addColorStop(0, '#251416');
+      foot.addColorStop(0.42, '#653c29');
+      foot.addColorStop(1, '#2b1819');
+      art.fillStyle = foot;
+      art.beginPath();
+      art.moveTo(-55, 67);
+      art.bezierCurveTo(-55, 75, -61, 78, -61, 84);
+      art.bezierCurveTo(-46, 95, 45, 96, 61, 84);
+      art.bezierCurveTo(61, 78, 55, 75, 55, 67);
+      art.closePath();
+      art.fill();
+
+      const wood = art.createLinearGradient(-89, 0, 91, 0);
+      wood.addColorStop(0, '#321c1d');
+      wood.addColorStop(0.23, '#74472f');
+      wood.addColorStop(0.46, '#9c6541');
+      wood.addColorStop(0.67, '#6b3f2b');
+      wood.addColorStop(1, '#30191a');
+      const profile = new Path2D();
+      profile.moveTo(-88, 0);
+      profile.bezierCurveTo(-88, 28, -73, 45, -65, 61);
+      profile.bezierCurveTo(-59, 78, -48, 86, 0, 88);
+      profile.bezierCurveTo(49, 88, 61, 78, 67, 59);
+      profile.bezierCurveTo(82, 35, 86, 22, 88, 0);
+      profile.closePath();
+      art.fillStyle = wood;
+      art.fill(profile);
+
+      art.save();
+      art.clip(profile);
+      const bottomShade = art.createLinearGradient(0, 10, 0, 89);
+      bottomShade.addColorStop(0, 'rgba(39,22,21,0)');
+      bottomShade.addColorStop(1, 'rgba(24,11,16,.68)');
+      art.fillStyle = bottomShade;
+      art.fillRect(-90, 0, 180, 91);
+
+      for (let i = 0; i < 39; i++) {
+        const x = -98 + i * 5.25;
+        const curve = Math.sin(i * 2.47);
+        art.strokeStyle = i % 3 === 0 ? 'rgba(255,207,150,.17)' : 'rgba(54,28,24,.24)';
+        art.lineWidth = 0.6 + (i % 4) * 0.24;
+        art.beginPath();
+        art.moveTo(x, -3);
+        art.bezierCurveTo(x + curve * 7, 24, x * 0.83 - curve * 5, 45, x * .69 + curve * 5, 88);
+        art.stroke();
+      }
+
+      for (const y of [56, 67, 80]) {
+        art.strokeStyle = y === 67 ? 'rgba(241,173,112,.40)' : 'rgba(50,25,25,.58)';
+        art.lineWidth = y === 56 ? 2.1 : 1.1;
+        art.beginPath();
+        art.moveTo(-86, y - 8);
+        art.quadraticCurveTo(0, y + 17, 86, y - 8);
+        art.stroke();
+      }
+      art.restore();
+
+      const rim = art.createLinearGradient(-88, -17, 88, 17);
+      rim.addColorStop(0, '#784935');
+      rim.addColorStop(0.42, '#e0a06b');
+      rim.addColorStop(0.69, '#ac734d');
+      rim.addColorStop(1, '#573126');
+      art.fillStyle = rim;
+      art.beginPath();
+      art.ellipse(0, 0, 89, 24, 0, 0, Math.PI * 2);
+      art.fill();
+
+      const cavity = art.createLinearGradient(0, -19, 0, 19);
+      cavity.addColorStop(0, '#251418');
+      cavity.addColorStop(0.62, '#3b211e');
+      cavity.addColorStop(1, '#825338');
+      art.fillStyle = cavity;
+      art.beginPath();
+      art.ellipse(0, 0, 79, 17, 0, 0, Math.PI * 2);
+      art.fill();
+      art.save();
+      art.clip();
+      const pile = art.createLinearGradient(0, -5, 0, 17);
+      pile.addColorStop(0, '#aa7843');
+      pile.addColorStop(0.55, '#c99b55');
+      pile.addColorStop(1, '#805331');
+      art.fillStyle = pile;
+      art.beginPath();
+      art.ellipse(-3, 8, 65, 12, 0.012, 0, Math.PI * 2);
+      art.fill();
+
+      const bran = ['#d4a15c', '#efca81', '#a97542', '#e3b873'];
+      for (let i = 0; i < 114; i++) {
+        const angle = i * 2.399963;
+        const radius = Math.sqrt((i + 0.5) / 114);
+        const x = -3 + 63 * radius * Math.cos(angle);
+        const y = 7 + 10.9 * radius * Math.sin(angle);
+        art.fillStyle = bran[i % bran.length];
+        art.beginPath();
+        art.ellipse(x, y, 2.3 + (i % 4) * 0.39, 0.85 + (i % 3) * 0.18, Math.sin(i * 4.21) * 1.2, 0, Math.PI * 2);
+        art.fill();
+      }
+      art.restore();
+      art.strokeStyle = 'rgba(53,28,24,.85)';
+      art.lineWidth = 1.6;
+      art.stroke();
+      art.strokeStyle = 'rgba(255,189,123,.27)';
+      art.lineWidth = 1.1;
+      art.beginPath();
+      art.ellipse(-8, 3, 65, 11, 0, 0.03, Math.PI - 0.19);
+      art.stroke();
+    });
+
+    const pestle = paint(68, 170, 34, 145, art => {
+      const shape = new Path2D();
+      shape.moveTo(-6.5, -135);
+      shape.bezierCurveTo(-6, -143, 7, -142, 7, -135);
+      shape.bezierCurveTo(8, -111, 6, -77, 9, -47);
+      shape.bezierCurveTo(9, -32, 13, -15, 14, -4);
+      shape.bezierCurveTo(15, 8, 8, 13, 0, 13);
+      shape.bezierCurveTo(-9, 13, -15, 8, -14, -4);
+      shape.bezierCurveTo(-13, -19, -9, -35, -9, -47);
+      shape.bezierCurveTo(-6, -80, -8, -107, -6.5, -135);
+      shape.closePath();
+
+      const shaft = art.createLinearGradient(-15, 0, 15, 0);
+      shaft.addColorStop(0, '#583628');
+      shaft.addColorStop(0.28, '#ba814f');
+      shaft.addColorStop(0.52, '#d09a63');
+      shaft.addColorStop(0.76, '#875332');
+      shaft.addColorStop(1, '#4d2925');
+      art.fillStyle = shaft;
+      art.fill(shape);
+      art.save();
+      art.clip(shape);
+      const shade = art.createLinearGradient(0, -37, 0, 13);
+      shade.addColorStop(0, 'rgba(55,28,25,0)');
+      shade.addColorStop(1, 'rgba(51,24,22,.66)');
+      art.fillStyle = shade;
+      art.fillRect(-15, -38, 30, 53);
+      art.lineWidth = 0.8;
+      for (let i = 0; i < 9; i++) {
+        const x = (i - 4) * 2.7;
+        art.strokeStyle = i % 2 ? 'rgba(238,181,122,.24)' : 'rgba(73,42,29,.45)';
+        art.beginPath();
+        art.moveTo(x * .53, -136);
+        art.bezierCurveTo(x * .72 + 1.5, -88, x * .69 - 1.8, -55, x, 10);
+        art.stroke();
+      }
+
+      for (const y of [-124, -120, -116]) {
+        art.strokeStyle = 'rgba(66,34,27,.48)';
+        art.beginPath();
+        art.moveTo(-8, y);
+        art.quadraticCurveTo(0, y + 3, 8, y);
+        art.stroke();
+      }
+      art.restore();
+      art.strokeStyle = 'rgba(41,22,22,.64)';
+      art.lineWidth = 0.9;
+      art.stroke(shape);
+    });
+
+    const lip = paint(200, 61, 100, 28, art => {
+      const front = art.createLinearGradient(0, 0, 0, 25);
+      front.addColorStop(0, '#d99b67');
+      front.addColorStop(0.72, '#9c6140');
+      front.addColorStop(1, '#754531');
+      art.fillStyle = front;
+      art.beginPath();
+      art.moveTo(-89, 0);
+      art.bezierCurveTo(-87, 32, 87, 32, 89, 0);
+      art.bezierCurveTo(77, 22, -77, 22, -89, 0);
+      art.fill();
+      art.strokeStyle = 'rgba(255,199,139,.6)';
+      art.lineWidth = 1.25;
+      art.beginPath();
+      art.moveTo(-86, 3);
+      art.bezierCurveTo(-66, 27, 57, 29, 84, 5);
+      art.stroke();
+    });
+    return { body, pestle, lip };
+  }
+
+  function drawPercussionMortar(x, y, t, pulse) {
+    percussionMortar ??= buildPercussionMortar();
+    const { body, pestle, lip } = percussionMortar;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalAlpha = 0.86 + pulse * 0.14;
+    ctx.drawImage(body, -146, -31, 292, 144);
+
+    ctx.save();
+    ctx.translate(3, -39 + Math.min(1, pulse * 1.65) * 45);
+    ctx.rotate(0.31 + Math.sin(t * 1.8) * 0.018 - pulse * 0.11);
+    ctx.drawImage(pestle, -34, -145, 68, 170);
+    ctx.restore();
+
+    ctx.drawImage(lip, -100, -28, 200, 61);
+    ctx.restore();
+  }
+
+  function drawPercussionGrain(x, y, elapsed, strength, grainScene, beatIndex) {
+    const age = elapsed - 0.057;
+    if (age < 0 || age > 0.57) return;
+    const count = Math.round(5 + 10 * strength + 5 * grainScene);
+    const colors = ['#c58d4c', '#f2c982', '#ffdf9d'];
+    for (let i = 0; i < count; i++) {
+      const seed = particles[(beatIndex * 11 + i * 7) % particles.length];
+      const flight = Math.min(1, age / (0.36 + seed.z * 0.21));
+      if (flight >= 1) continue;
+      const spread = (i % 2 ? 1 : -1) * (10 + seed.x * (90 + 55 * strength));
+      const height = 26 + seed.y * (48 + 26 * strength + 19 * grainScene);
+      const rx = 2.2 + 2.1 * seed.z;
+      const gy = y - 4 - 4 * height * flight * (1 - flight);
+      const gx = x + (seed.y - 0.5) * 20 + spread * flight;
+      const rotation = seed.phase + 5.4 * flight * (i % 2 ? 1 : -1);
+      ctx.globalAlpha = smooth(flight / 0.13) * smooth((1 - flight) / 0.29) * (0.61 + 0.39 * strength);
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath();
+      ctx.ellipse(gx, gy, rx, rx * 0.34, rotation, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawPercussionAccents(t) {
+    const pulse = beatPulse(t);
+    const { r, g, b } = hexToRgb(data.accentColor);
+    const strikeY = H * 0.79;
+    const scene = data.percussionScenes?.find(cue => t >= cue.start && t < cue.end);
+    const sceneOpacity = scene ? smooth((t - scene.start) / 0.8) * smooth((scene.end - t) / 0.8) : 0;
+    ctx.save();
+
+    if (scene?.type === 'moon') {
+      const moonX = W * 0.80;
+      const moonY = H * 0.24;
+      const halo = ctx.createRadialGradient(moonX, moonY, 12, moonX, moonY, 140);
+      halo.addColorStop(0, '#edecda');
+      halo.addColorStop(0.27, 'rgba(174, 194, 220, .20)');
+      halo.addColorStop(1, 'rgba(174, 194, 220, 0)');
+      ctx.globalAlpha = sceneOpacity * 0.72;
+      ctx.fillStyle = halo;
+      ctx.fillRect(moonX - 140, moonY - 140, 280, 280);
+      ctx.fillStyle = '#f0e7cd';
+      ctx.beginPath();
+      ctx.arc(moonX, moonY, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (scene?.type === 'cradle') {
+      ctx.globalAlpha = sceneOpacity * 0.48;
+      ctx.strokeStyle = '#d3a17d';
+      ctx.lineWidth = 2;
+      const sway = 29 * Math.sin(t * 2.2);
+      ctx.beginPath();
+      ctx.moveTo(W * .31, H * .65);
+      ctx.quadraticCurveTo(W / 2 + sway, H * .86, W * .69, H * .65);
+      ctx.stroke();
+    }
+
+    const fire = scene?.type === 'fire' ? sceneOpacity : 0;
+    const grain = scene?.type === 'grain' ? sceneOpacity : 0;
+    const halfWidth = W * (0.14 + pulse * 0.08);
+    const line = ctx.createLinearGradient(W / 2 - halfWidth, 0, W / 2 + halfWidth, 0);
+    line.addColorStop(0, `rgba(${r},${g},${b},0)`);
+    line.addColorStop(0.5, `rgba(${r},${g},${b},.82)`);
+    line.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    ctx.fillStyle = line;
+    ctx.globalAlpha = 0.38 + pulse * 0.55;
+    ctx.fillRect(W / 2 - halfWidth, strikeY, 2 * halfWidth, 1 + 3 * pulse);
+
+    const beats = data.beatEffect?.beats || [];
+    for (let index = beats.length - 1; index >= 0; index--) {
+      const beat = beats[index];
+      const elapsed = t - beat.time;
+      if (elapsed < 0) continue;
+      if (elapsed > 1.12) break;
+      if (beat.strength < 0.56) continue;
+      const progress = elapsed / 1.12;
+      const radius = 24 + 350 * (1 - (1 - progress) ** 2);
+      ctx.globalAlpha = (1 - progress) ** 2 * beat.strength * 0.62;
+      ctx.strokeStyle = data.accentColor;
+      ctx.lineWidth = 1.1 + 2.4 * (1 - progress);
+      ctx.beginPath();
+      ctx.ellipse(W / 2, strikeY, radius, radius * 0.19, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      drawPercussionGrain(W / 2, strikeY, elapsed, beat.strength, grain, index);
+    }
+
+    drawPercussionMortar(W / 2, strikeY, t, pulse);
+
+    ctx.fillStyle = data.accentColor;
+    for (let i = 0; i < 32; i++) {
+      const particle = particles[i];
+      const age = (particle.phase / (2 * Math.PI) + t * (0.092 + particle.v * 0.017)) % 1;
+      const x = W * (0.12 + particle.x * 0.76) + Math.sin(age * 3 + particle.phase) * 62;
+      const y = H * (0.96 - (0.23 + fire * 0.22) * age) - 24 * pulse;
+      ctx.globalAlpha = Math.sin(age * Math.PI) * (0.10 + 0.35 * pulse + fire * .30);
+      ctx.fillRect(x, y, 1 + particle.z * 2, 1 + particle.z * 3 + pulse * 5);
+    }
+
+    ctx.restore();
+  }
+
   function drawBeatAccents(t) {
+    if (data.motionTheme === 'percussion') {
+      drawPercussionAccents(t);
+      return;
+    }
     if(data.motionTheme==='ballad'){drawBalladAtmosphere(t);return;}
     const pulse = beatPulse(t);
     if (pulse < 0.002) return;
@@ -2827,10 +3243,103 @@
     ctx.restore();
   }
 
+  function drawNeonIntro(t, intro) {
+    const start = Number(intro.start) || 0;
+    const end = Number(intro.end);
+    if (t < start || t >= end || !(end > start)) return;
+
+    const progress = (t - start) / (end - start);
+    const sweep = smooth((progress - 0.04) / 0.38);
+    const fade = smooth((1 - progress) / 0.24);
+    const credit = smooth((progress - 0.31) / 0.17) * fade;
+    if (sweep <= 0) return;
+
+    const title = String(intro.title || data.songTitle || '').toUpperCase();
+    const artist = String(intro.subtitle || data.artist || '');
+    const y = H * 0.29;
+    const accent = data.accentColor || '#ff52b8';
+
+    ctx.save();
+    ctx.translate(W / 2, y);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'italic 800 178px "DM Sans", Arial, sans-serif';
+    const titleWidth = Math.min(W * 0.72, ctx.measureText(title).width);
+    const padding = 36;
+    const left = -titleWidth / 2 - padding;
+    const span = titleWidth + padding * 2;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, -145, span * sweep, 285);
+    ctx.clip();
+    ctx.globalAlpha = fade;
+    ctx.strokeStyle = accent;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 24;
+    ctx.lineWidth = 5;
+    ctx.strokeText(title, 0, 0, W * 0.72);
+    const light = ctx.createLinearGradient(0, -70, 0, 70);
+    light.addColorStop(0, '#fff7f0');
+    light.addColorStop(0.5, '#ffe4fa');
+    light.addColorStop(1, '#ffa0cf');
+    ctx.fillStyle = light;
+    ctx.fillText(title, 0, 0, W * 0.72);
+    ctx.restore();
+
+    const lineHalf = titleWidth * 0.48 * sweep;
+    const trace = ctx.createLinearGradient(-lineHalf, 0, lineHalf, 0);
+    trace.addColorStop(0, 'transparent');
+    trace.addColorStop(0.5, '#ffb3ec');
+    trace.addColorStop(1, 'transparent');
+    ctx.globalAlpha = fade * 0.82;
+    ctx.fillStyle = trace;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 14;
+    ctx.fillRect(-lineHalf, 82, lineHalf * 2, 3);
+
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = credit;
+    ctx.fillStyle = '#fff0fa';
+    ctx.font = '700 27px "DM Sans", Arial, sans-serif';
+    ctx.fillText(artist, 0, 113, W * 0.65);
+    ctx.restore();
+  }
+
+  function drawPercussionIntro(t, intro) {
+    const start = Number(intro.start) || 0;
+    const end = Number(intro.end);
+    if (t < start || t >= end) return;
+
+    const lines = String(intro.title || data.songTitle || '').split('\n');
+    const age = t - start;
+    const opacity = smooth(age / 0.32) * smooth((end - t) / 0.68);
+    const pulse = beatPulse(t);
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 114px "Oswald", "Arial Narrow", sans-serif';
+    for (const [index, line] of lines.entries()) {
+      const entry = smooth((t - (intro.lineEntries?.[index] ?? start + index * 0.15)) / 0.36);
+      ctx.globalAlpha = opacity * entry;
+      ctx.fillStyle = index === 0 ? data.textColor : data.accentColor;
+      ctx.fillText(line.toLocaleUpperCase('vi-VN'), W / 2, H * 0.37 + index * 108 + (1 - entry) * 24 - pulse * 2, W * 0.84);
+    }
+    ctx.globalAlpha = opacity * smooth((t - (intro.creditAt ?? start + 0.50)) / 0.40) * 0.8;
+    ctx.fillStyle = data.textColor;
+    ctx.font = '600 29px "Be Vietnam Pro", sans-serif';
+    ctx.fillText(String(intro.subtitle || ''), W / 2, H * 0.37 + (lines.length - 1) * 108 + 81, W * 0.80);
+    ctx.restore();
+  }
+
   function drawIntro(t) {
     const intro=data.intro;
     if (intro?.enabled) {
-      if(intro.style==='ballad') drawBalladIntro(t);
+      if(intro.style==='gradient-title') SongPulse.title(ctx, data, t, fontFamily());
+      else if(intro.style==='city-vocal') CityVocal.title(ctx, data, t, fontFamily());
+      else if(intro.style==='neon') drawNeonIntro(t, intro);
+      else if(intro.style==='percussion') drawPercussionIntro(t, intro);
+      else if(intro.style==='ballad') drawBalladIntro(t);
       else if(intro.style==='storybook') drawStorybookIntro(t);
       else if(intro.style==='sunset-remix') drawSunsetRemixIntro(t, intro);
       else if(intro.style==='homecoming-remix') drawHomecomingIntro(t, intro);
@@ -2893,7 +3402,70 @@
     ctx.restore();
   }
 
+  function drawPercussionInstrumental(t) {
+    if (!data.beatEffect?.spectrum) return;
+    const visibility = smooth(instrumentalVisibility(t));
+    if (visibility < 0.004) return;
+
+    const pulse = beatPulse(t);
+    const titleEnd = Number(data.intro?.end) || 0;
+    const isOpening = data.intro?.enabled && t < (sortedLyrics()[0]?.start ?? 0);
+    const build = isOpening ? smooth((t - titleEnd + 2) / 6) : 1;
+    const bass = (spectrumAt(t, 0) + spectrumAt(t, 1)) / 2;
+    const guitar = (spectrumAt(t, 4) + spectrumAt(t, 5) + spectrumAt(t, 6)) / 3;
+    const energy = 0.55 * bass + 0.45 * guitar;
+    const centerY = H * (0.76 - 0.16 * build);
+    ctx.save();
+
+    // Move the light up from the mortar as the instrumental opens up.
+    const haze = ctx.createRadialGradient(W / 2, centerY, 30, W / 2, centerY, W * 0.46);
+    haze.addColorStop(0, 'rgba(255, 119, 51, .25)');
+    haze.addColorStop(0.44, 'rgba(151, 45, 37, .14)');
+    haze.addColorStop(1, 'rgba(65, 31, 46, 0)');
+    ctx.globalAlpha = visibility * (0.18 + 0.56 * build) * (0.42 + 0.4 * energy + 0.18 * pulse);
+    ctx.fillStyle = haze;
+    ctx.fillRect(0, H * 0.19, W, H * 0.76);
+
+    const span = W * (0.58 + 0.26 * build);
+    const left = (W - span) / 2;
+    const colors = ['#f98455', '#ffcf83', '#dc7e77'];
+    for (let layer = 0; layer < 3; layer++) {
+      const band = spectrumAt(t, layer ? 3 + layer : 1);
+      const reach = (18 + 67 * build) * (0.20 + 0.61 * band + 0.19 * pulse);
+      ctx.globalAlpha = visibility * (0.13 + 0.29 * build) * (1 - layer * 0.15);
+      ctx.lineWidth = layer === 1 ? 2.4 : 1.3;
+      ctx.strokeStyle = colors[layer];
+      ctx.beginPath();
+      for (let i = 0; i <= 80; i++) {
+        const u = i / 80;
+        const envelope = Math.sin(Math.PI * u) ** 1.55;
+        const signal = Math.sin(u * 12.5 - t * (2.3 + layer * 0.56) + layer * 1.55);
+        const modulation = Math.sin(u * 24 + t * 1.25 + layer * 0.8) * 0.22;
+        const y = centerY + layer * 18 + (signal + modulation) * reach * envelope;
+        if (i === 0) ctx.moveTo(left, y);
+        else ctx.lineTo(left + span * u, y);
+      }
+      ctx.stroke();
+    }
+
+    const floor = H * 0.89;
+    for (let i = 0; i < 26; i++) {
+      const u = i / 25;
+      const band = (i < 13 ? i : 25 - i) % 9;
+      const power = spectrumAt(t, band);
+      const height = (9 + 78 * build) * power ** 1.8 * Math.sin(Math.PI * u) + 3;
+      ctx.globalAlpha = visibility * (0.10 + power * 0.34) * (0.25 + 0.75 * build);
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.fillRect(left + span * u, floor - height, 3, height);
+    }
+    ctx.restore();
+  }
+
   function drawInstrumental(t) {
+    if (data.motionTheme === 'percussion') {
+      drawPercussionInstrumental(t);
+      return;
+    }
     if(data.motionTheme==='ballad'){drawBalladInterlude(t);return;}
     if(data.intro?.style==='homecoming-remix'){drawHomecomingInstrumental(t);return;}
     if(data.intro?.style==='twilight-eternal'){drawTwilightEternalInstrumental(t);return;}
@@ -3001,21 +3573,260 @@
   }
 
   // 2026-11-19: Khách hàng yêu cầu hiệu ứng chữ kiểu nhỏ mờ từ trên rơi xuống to rõ ở giữa rồi rơi xuống thu nhỏ mờ biến mất; cập nhật drawWords để render đồng thời các câu đang chuyển tiếp (câu cũ rơi thu nhỏ phía dưới trong lúc câu mới rơi từ trên xuống to dần) kèm hiệu ứng làm mờ quang học nhẹ khi ở biên trên/dưới.
+  const percussionTextStyles = new Set(['chant', 'fire', 'cradle', 'grain', 'moon', 'impact']);
+
+  const PERCUSSION_EXIT_TAIL = 0.11;
+
+  function percussionStitchProgress(words, t) {
+    const index = words.findIndex(word => t < word.end);
+    if (index < 0) return words.length;
+    const { start, end } = words[index];
+    return index + clamp((t - start) / (end - start), 0, 1);
+  }
+
+  function drawPercussionStitch(width, size, stitch, opacity, accent) {
+    const { count, progress } = stitch;
+    if (progress <= 0) return;
+    const span = width + size * 0.42;
+    const left = -span / 2;
+    const pitch = span / count;
+    const amplitude = size * (accent ? 0.91 : 0.84);
+    const positionY = step => -amplitude * Math.sin(step * Math.PI * 2);
+    const samples = Math.min(160, Math.ceil(progress * 26));
+    const tipX = left + progress * pitch;
+    const tipY = positionY(progress);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    ctx.moveTo(left, 0);
+    for (let i = 1; i <= samples; i++) {
+      const step = progress * i / samples;
+      ctx.lineTo(left + step * pitch, positionY(step));
+    }
+
+    ctx.globalAlpha = opacity * 0.18;
+    ctx.lineWidth = Math.max(3, size * 0.072);
+    ctx.strokeStyle = '#ee9e59';
+    ctx.stroke();
+
+    const ink = ctx.createLinearGradient(left, 0, tipX, 0);
+    ink.addColorStop(0, '#c79554');
+    ink.addColorStop(0.78, '#eabe77');
+    ink.addColorStop(1, '#fff0bd');
+    ctx.strokeStyle = ink;
+    ctx.globalAlpha = opacity * 0.88;
+    ctx.lineWidth = Math.max(1.3, size * 0.026);
+    ctx.stroke();
+
+    if (progress < count) {
+      ctx.globalAlpha = opacity * 0.96;
+      ctx.fillStyle = '#fff5cf';
+      ctx.beginPath();
+      ctx.arc(tipX, tipY, Math.max(1.5, size * 0.031), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawPercussionTextPart(text, x, y, size, age, remaining, style, options = {}) {
+    if (age < 0) return;
+    const chant = style === 'chant';
+    const { horizontal = 0, drive = 0, accent = false, untilNext = Infinity, emoji = '', stitch } = options;
+    const entryTime = chant ? 0.22 - 0.075 * drive : 0.39;
+    const entry = smooth(age / entryTime);
+    const arrival = smooth(age / (chant ? 0.10 - 0.032 * drive : 0.23));
+    const emphasis = arrival * smooth(untilNext / 0.18);
+    const exit = smooth((remaining + PERCUSSION_EXIT_TAIL) / (chant ? 0.19 : 0.34));
+    const impact = smooth(age / 0.10) * (1 - smooth((age - 0.1) / 0.27));
+    const opacity = arrival * exit * (chant ? 0.75 + 0.25 * emphasis : 1);
+    if (opacity < 0.002) return;
+
+    ctx.save();
+    if (accent && age < 0.44) {
+      const spread = smooth(age / 0.44);
+      const radius = 82 + 250 * spread;
+      ctx.globalAlpha = arrival * exit * (1 - spread) * 0.33;
+      ctx.strokeStyle = '#ffdc8c';
+      ctx.lineWidth = 1 + 2 * (1 - spread);
+      ctx.beginPath();
+      ctx.ellipse(x, y + size * 0.57, radius, 14 + 24 * spread, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = opacity;
+    const entryDistance = chant ? 34 + 62 * drive : style === 'cradle' || style === 'moon' ? 26 : 44;
+    const reboundTime = Math.max(0, age - entryTime * 0.55);
+    const rebound = chant ? Math.sin(reboundTime * 21) * Math.exp(-reboundTime * 13) * drive : 0;
+    const distance = entryDistance * (1 - entry) - 11 * rebound;
+    ctx.translate(x - horizontal * distance, y - (horizontal ? 0 : distance) + 7 * (1 - exit));
+    const zoom = 1 - (0.032 + 0.035 * drive) * (1 - entry) + impact * (chant ? 0.032 + 0.09 * drive : 0.017);
+    ctx.scale(zoom * (1 + 0.048 * rebound), zoom * (1 - 0.055 * rebound));
+    ctx.font = `${fontWeight()} ${size}px ${fontFamily()}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const width = ctx.measureText(text).width;
+    const shadowOpen = 1 - smooth(age / (chant ? 0.56 + 0.18 * drive : 0.94));
+    const shadowLength = (chant ? 88 + 47 * drive : 128) * shadowOpen + size * 0.055;
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(1, size * 0.03);
+    ctx.strokeStyle = '#ffe2a0';
+    for (let layer = 8; layer >= 1; layer--) {
+      const depth = layer / 8;
+      ctx.globalAlpha = opacity * (0.23 - depth * 0.17) * (0.32 + 0.68 * shadowOpen);
+      ctx.strokeText(text, -horizontal * depth * shadowLength, horizontal ? 0 : -depth * shadowLength);
+    }
+
+    if (stitch) drawPercussionStitch(width, size, stitch, opacity, accent);
+    ctx.globalAlpha = opacity;
+    ctx.strokeStyle = 'rgba(13, 8, 19, 0.86)';
+    ctx.lineWidth = Math.max(2, size * 0.028);
+    ctx.strokeText(text, 0, 0);
+    const fill = ctx.createLinearGradient(-width / 2, 0, width / 2, 0);
+    fill.addColorStop(0, '#ffffff');
+    fill.addColorStop(0.52, '#fffaf0');
+    fill.addColorStop(1, accent ? '#ffd588' : '#ffe6aa');
+    ctx.fillStyle = fill;
+    ctx.fillText(text, 0, 0);
+
+    if (emoji) {
+      const fade = smooth((age - 0.14) / 0.37);
+      ctx.globalAlpha = opacity * fade;
+      ctx.font = `${size * 0.47}px "Segoe UI Emoji", sans-serif`;
+      ctx.fillText(emoji, width / 2 + size * 0.50, (1 - fade) * 7);
+    }
+    ctx.restore();
+  }
+
+  function drawPercussionTypography(sorted, t) {
+    const cue = sorted.findLast(seg => seg.start <= t);
+    if (!cue || t >= cue.end + PERCUSSION_EXIT_TAIL) return;
+
+    const layout = data.kineticLyrics[cue.id];
+    const words = NebulaMotion.textAndIcons(cue.text).text.split(/\s+/u).filter(Boolean);
+    if (!words.length) return;
+    const duration = cue.end - cue.start;
+    const current = t - cue.start;
+    const fontSize = clamp(Number(data.fontSize) || 69, 28, 130);
+    const centerY = H * (data.position === 'upper' ? 0.34 : data.position === 'lower' ? 0.61 : 0.47);
+    const matches = layout?.text === cue.text && (layout.style === 'chant'
+      ? Array.isArray(layout.hits) && layout.hits.length === words.length
+      : Array.isArray(layout.breaks) && Array.isArray(layout.offsets));
+    const style = matches && percussionTextStyles.has(layout.style) ? layout.style : 'impact';
+    const label = text => data.font === 'oswald' ? text.toLocaleUpperCase('vi-VN') : text;
+    const timed = cue.words?.length === words.length && cue.words.every((word, i) =>
+      word.word === words[i] && Number.isFinite(word.start) && word.end > word.start);
+    const marks = timed ? cue.words : null;
+
+    if (style === 'chant') {
+      const hits = marks ? marks.map(word => word.start - cue.start) : layout.hits.map(offset => offset * duration);
+      const index = hits.findLastIndex(hit => hit <= current + 0.00001);
+      if (index < 0) return;
+      const next = hits[index + 1];
+      const untilNext = (next ?? duration) - current;
+      const age = Math.max(0, current - hits[index]);
+      const before = hits[index] - (hits[index - 1] ?? hits[index] - 0.58);
+      const after = (next ?? duration) - hits[index];
+      const density = clamp((0.57 - Math.min(before, after)) / 0.38, 0, 1);
+      const accent = next === undefined && hits.length >= 4;
+      const opening = /^cắc/iu.test(words[index]);
+      const drive = clamp(0.21 + density * 0.58 + (opening ? 0.11 : 0) + (accent ? 0.24 : 0), 0, 1);
+      const horizontal = accent ? 0 : opening || index % 3 === 2 ? 1 : index % 3 === 1 ? -1 : 0;
+      const remaining = Math.min(untilNext, next !== undefined ? 0.62 - age : untilNext) - (next !== undefined ? PERCUSSION_EXIT_TAIL : 0);
+      drawPercussionTextPart(label(words[index]), W / 2, centerY, fontSize * (accent ? 1.46 : 1.18),
+        age + 0.045, remaining, style, { horizontal, drive, accent, untilNext });
+      return;
+    }
+
+    const breaks = matches ? layout.breaks : [Math.ceil(words.length / 2)];
+    const ends = [...breaks, words.length];
+    const offsets = matches ? layout.offsets : [0, 0.36];
+    const parts = ends.map((end, i) => {
+      const from = ends[i - 1] || 0;
+      return {
+        text: label(words.slice(from, end).join(' ')),
+        count: end - from,
+        marks: marks?.slice(from, end),
+        start: marks?.[from]?.start ?? cue.start + (offsets[i] || 0) * duration
+      };
+    }).filter(part => part.text);
+    const index = parts.findLastIndex(part => part.start <= t + 0.00001);
+    if (index < 0) return;
+
+    const primary = index === parts.length - 1;
+    const part = parts[index];
+    const requestedSize = fontSize * (primary ? 1.24 : 1.0);
+    const emoji = primary && matches ? layout.emoji || '' : '';
+    ctx.save();
+    ctx.font = `${fontWeight()} ${requestedSize}px ${fontFamily()}`;
+    const measured = ctx.measureText(part.text).width;
+    ctx.restore();
+    const size = requestedSize * Math.min(1, W * (emoji ? 0.72 : 0.78) / Math.max(1, measured));
+    const next = parts[index + 1];
+    const remaining = (next ? next.start - PERCUSSION_EXIT_TAIL : cue.end) - t;
+    const horizontal = style === 'impact' ? (primary ? -1 : 1) : style === 'fire' && !primary ? 1 : 0;
+    const age = Math.max(0, t - part.start);
+    const progress = part.marks?.length
+      ? percussionStitchProgress(part.marks, t)
+      : part.count * clamp(age / Math.max(0.04, (next?.start ?? cue.end) - part.start), 0, 1);
+    const stitch = part.count > 1 ? { count: part.count, progress } : null;
+    drawPercussionTextPart(part.text, W / 2, centerY, size, age, remaining, style, { horizontal, emoji, stitch });
+  }
+
   function drawWords(t) {
+    if (data.motionTheme === 'telegram-dust') {
+      if (data.ufoLyrics?.enabled) {
+        TelegramDust.drawTitle(ctx, data, t, fontFamily());
+        UfoLyrics.draw(ctx, data, t, fontFamily());
+        return;
+      }
+      TelegramDust.draw(ctx, data, t, fontFamily());
+      return;
+    }
+    if (data.motionTheme === 'sky-dissolve') {
+      SkyLyrics.draw(ctx, data, t, fontFamily());
+      return;
+    }
+    if (data.motionTheme === 'stone-shatter') {
+      StoneShatter.lyrics(ctx, data, t, fontFamily());
+      return;
+    }
+    if (data.motionTheme === 'city-vocal' && data.lyricMode === 'bounce') {
+      CityVocal.lyrics(ctx, data, t, fontFamily());
+      return;
+    }
     const sorted = sortedLyrics();
+    if (data.motionTheme === 'percussion' && data.lyricMode === 'percussion' && data.kineticLyrics) {
+      drawPercussionTypography(sorted, t);
+      return;
+    }
     const visibleItems = [];
+    const activeBacking = [];
+    const tail = data.timedBackingVocals ? MIN_BACKING_DISPLAY + BACKING_DISSOLVE_DURATION : 0.45;
 
     for (let i = 0; i < sorted.length; i++) {
       const seg = sorted[i];
       if (t < seg.start - 0.35) break;
-      if (t > seg.end + 0.45) continue;
-      const item = renderLyricSegment(seg, sorted[i - 1] || null, sorted[i + 1] || null, t);
+      if (t > seg.end + tail) continue;
+      const { main, backing } = data.timedBackingVocals
+        ? splitBackingVocals(seg)
+        : { main: seg, backing: [] };
+      const intro = data.intro;
+      const opening = seg.start < Number(intro?.lyricLockUntil) ||
+        (i < 2 && intro?.enabled && intro.style === 'neon');
+      const nextStart = sorted[i + 1]?.start ?? Infinity;
+      const mainCue = backing.length && main.end > nextStart ? { ...main, end: nextStart } : main;
+      const item = renderLyricSegment(mainCue, t, opening || backing.length > 0);
+      for (const vocal of backing) {
+        if (t >= vocal.start && t < vocal.end + BACKING_DISSOLVE_DURATION) activeBacking.push(vocal);
+      }
       if (item && (item.opacity ?? 1) > 0.008) {
         visibleItems.push({ seg, item });
       }
     }
 
-    if (!visibleItems.length) return;
+    if (!visibleItems.length && !activeBacking.length) return;
     // Draw dimmer/exiting lines behind the bright active center line
     visibleItems.sort((a, b) => (a.item.opacity ?? 1) - (b.item.opacity ?? 1));
 
@@ -3056,7 +3867,7 @@
       if (art.text) {
         const textCenterX = -art.totalWidth / 2 + art.textWidth / 2;
         const focusWeight = 1 - edgeFade;
-        const lineLift = -breath * 2.6 * focusWeight;
+        const lineLift = -breath * clamp(Number(data.lyricBeatLift ?? 2.6), 0, 36) * focusWeight;
         const lineScale = 1 + breath * 0.014 * focusWeight;
         ctx.save();
         ctx.translate(textCenterX, lineLift);
@@ -3094,6 +3905,27 @@
       }
       ctx.restore();
     }
+
+    if (!activeBacking.length) return;
+    const mainSize = clamp(Number(data.fontSize) || 76, 28, 130);
+    const size = clamp(mainSize * 0.48, 20, 48);
+    ctx.save();
+    ctx.font = `600 ${size}px ${fontFamily()}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(24, 8, 34, 0.9)';
+    ctx.fillStyle = '#ffd9ef';
+    for (const [index, vocal] of activeBacking.entries()) {
+      const y = baseY + mainSize * 0.94 + index * size * 1.3;
+      const dissolve = clamp((t - vocal.end) / BACKING_DISSOLVE_DURATION, 0, 1);
+      ctx.globalAlpha = 1 - smooth(dissolve);
+      ctx.filter = dissolve > 0 ? `blur(${size * 0.13 * dissolve}px)` : 'none';
+      ctx.strokeText(vocal.text, W / 2, y, W * 0.83);
+      ctx.fillText(vocal.text, W / 2, y, W * 0.83);
+    }
+    ctx.restore();
   }
 
   // 2026-11-07: Khách hàng cần chèn ảnh hoặc ảnh GIF tách nền vào video, kéo di chuyển & chỉnh kích thước trực tiếp trên màn hình canvas, đồng thời chọn hiển thị xuyên suốt video hoặc chỉ trong khoảng thời gian chỉ định; giải mã từng frame GIF qua ImageDecoder + hỗ trợ tách nền màu tự động (chroma key) và ẩn khung chọn khi đang ghi hình xuất video.
@@ -3678,12 +4510,37 @@
     ctx.setTransform(canvas.width/W, 0, 0, canvas.height/H, 0, 0);
     ctx.save();
     ctx.clearRect(0, 0, W, H);
+    if (data.motionTheme === 'vinyl-sleeve' && data.vinylLayout) {
+      VinylSleeve.draw(ctx, data, t, () => drawStickers(t, 'behind'));
+      drawStickers(t, 'front');
+      drawStickerSelection(t);
+      ctx.restore();
+      return;
+    }
     drawBackground(t);
+    if (data.motionTheme === 'sunset-memory') {
+      SunsetMemory.draw(ctx, data, t);
+      drawStickers(t, 'behind');
+      drawStickers(t, 'front');
+      drawStickerSelection(t);
+      ctx.restore();
+      return;
+    }
     drawWeather(t);
     drawBeatAccents(t);
-    drawInstrumental(t);
+    const intro = data.intro;
+    const neonIntroActive = intro?.enabled && intro.style === 'neon' &&
+      t >= (Number(intro.start) || 0) && t < Number(intro.end);
+    if (!neonIntroActive && data.instrumentalVisuals !== false) drawInstrumental(t);
     drawIntro(t);
     drawStickers(t, 'behind');
+    if (data.motionTheme === 'stone-shatter') StoneShatter.extras(ctx, data, t, fontFamily());
+    const danceSection = DanceEnsemble.active(data, t);
+    if (danceSection) {
+      DanceEnsemble.wave(ctx, data, t);
+      DanceEnsemble.draw(ctx, data, t);
+    }
+    if (!danceSection && ['city-vocal', 'sky-dissolve', 'telegram-dust'].includes(data.motionTheme) && data.instrumentalSpectrum) StoneShatter.spectrum(ctx, data, t);
     drawWords(t);
     drawStickers(t, 'front');
     drawStickerSelection(t);
@@ -4677,14 +5534,22 @@
 
   // 2026-11-15: Khách hàng dùng tính năng mở dự án / khôi phục workspace có chứa sticker và GIF hoạt họa (như đoạn nhạc dạo); trước đó loadProjectMedia chỉ nạp nhạc và ảnh nền mà bỏ qua obj.media.stickers khiến animation không hiển thị, nên sửa để tải thêm danh sách sticker/GIF từ project JSON và đồng bộ vào bộ nhớ.
   async function loadProjectMedia(obj) {
+    if (obj.motionTheme === 'telegram-dust') await TelegramDust.loadMedia(obj);
     const media = obj.media || {};
     const localAsset = value => {
       if (!value) return null;
       const url = new URL(value, location.href);
       return url.origin === location.origin ? url.href : null;
     };
-    const bgUrl = localAsset(media.background || obj.backgroundUrl);
+    const bgUrl = localAsset(media.background === null ? null : media.background || obj.backgroundUrl);
     const audioUrl = localAsset(media.audio || obj.audioUrl);
+    if (media.background === null) {
+      imageRequest++;
+      if (imageURL) URL.revokeObjectURL(imageURL);
+      imageURL = null;
+      background = null;
+      $('imageName').textContent = 'PNG, JPG, WEBP';
+    }
     if (bgUrl) {
       const result = await fetch(bgUrl);
       if (!result.ok) throw new Error('missing background');
@@ -4802,6 +5667,9 @@
           timingOut: Math.max(0.1, Number(p.timingOut) || fallbackOut)
         }))
       };
+      if (['city-vocal', 'sunset-memory', 'stone-shatter', 'sky-dissolve', 'telegram-dust'].includes(data.motionTheme) && data.font === 'oswald') {
+        await document.fonts.load('700 82px "Studio Oswald"');
+      }
       await loadProjectMedia(obj);
       importTextOverlays(obj.textOverlays);
       selectedSegId = data.lyrics.length ? String(data.lyrics[0].id) : null;
