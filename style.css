@@ -294,6 +294,56 @@ select:focus-visible {
   font-size: 11px;
 }
 
+/* Mobile viewing preview shares the existing studio surface and tokens. */
+.mobile-preview-section .section-header { margin-bottom: 16px; }
+.mobile-device {
+  width: min(100%, 286px);
+  margin: 0 auto 16px;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 32px;
+  background: var(--bg);
+}
+.mobile-screen {
+  position: relative;
+  display: flex;
+  align-items: center;
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  border-radius: 26px;
+  background: #000;
+}
+#mobileScene { display: block; width: 100%; height: auto; }
+.mobile-camera {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 28%;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--bg);
+}
+.mobile-home {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 32%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ink);
+}
+.mobile-transport { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+#mobilePlayBtn { min-width: 96px; min-height: 40px; }
+.mobile-time { justify-content: flex-end; gap: 6px; margin: 0; }
+#mobileSeek { height: 32px; margin: 0; appearance: none; background: transparent; }
+#mobileSeek::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: var(--edge-hover); }
+#mobileSeek::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--accent); }
+#mobileSeek::-moz-range-track { height: 4px; border-radius: 999px; background: var(--edge-hover); }
+#mobileSeek::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent); }
+.mobile-preview-note { margin: 8px 0 0; font-size: 12px; text-align: center; }
+
 /* Main Workspace Grid */
 .workspace {
   display: grid;

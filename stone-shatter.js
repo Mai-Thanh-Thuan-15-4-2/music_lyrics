@@ -195,7 +195,7 @@ window.StoneShatter = (() => {
     if(!audio)return;
     const segment=audio.segments.find(s=>t>=s.start&&t<s.end);
     if(!segment)return;
-    const opacity=ease((t-segment.start)/.65)*ease((segment.end-t)/.5);
+    const opacity=Number.isFinite(audio.opacityOverride)?Math.max(0,Math.min(1,audio.opacityOverride)):ease((t-segment.start)/.65)*ease((segment.end-t)/.5);
     const frame=(t-segment.start)*audio.fps;
     const index=Math.min(segment.values.length-1,Math.floor(frame));
     const a=segment.values[index],b=segment.values[Math.min(index+1,segment.values.length-1)];

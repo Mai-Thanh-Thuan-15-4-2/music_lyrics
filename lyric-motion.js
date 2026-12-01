@@ -57,12 +57,49 @@
     const power=strength+(clamp(Number(b.strength)||0)-strength)*smooth(progress);
     return amount*power*(.5+.5*Math.cos(progress*Math.PI*2));
   }
+  const fallLead = 0.56;
+  const dustTail = 0.84;
+
+  function fallDustExit(start, end, nextStart = Infinity) {
+    const duration = end - start;
+    const naturalStart = end - Math.min(0.22, duration * 0.20);
+    const finish = Math.min(naturalStart + 0.62, nextStart - 0.065);
+    const exitLength = Math.min(0.43, Math.max(0.30, duration * 0.24));
+    const begin = Math.min(naturalStart, finish - exitLength);
+    return { begin, finish };
+  }
+
+  function fallDust(start, end, t, previous, next) {
+    const exit = fallDustExit(start, end, next?.start);
+    const previousFinish = previous ? fallDustExit(previous.start, previous.end, start).finish : -Infinity;
+    const entryStart = Math.max(start - fallLead, previousFinish);
+    if (t < entryStart || t >= exit.finish) return null;
+
+    const entryEnd = Math.min(exit.begin, start + Math.min(0.13, (end - start) * 0.25));
+    const entryLength = Math.max(0.08, entryEnd - entryStart);
+    const entry = smooth((t - entryStart) / entryLength);
+    const entryDistance = 275 * Math.min(1, entryLength / 0.58);
+
+    const dustAge = t < exit.begin ? null : (t - exit.begin) * 0.62 / (exit.finish - exit.begin);
+    return {
+      mode: 'fall-dust',
+      offsetY: -entryDistance * (1 - entry),
+      scale: 0.42 + 0.58 * entry,
+      opacity: entry * (dustAge === null ? 1 : 1 - smooth(dustAge / 0.24)),
+      edgeFade: 1 - entry,
+      dustAge,
+      dustOpacity: dustAge === null ? 0 : 1 - smooth((dustAge - 0.30) / 0.32)
+    };
+  }
+
   // 2026-11-19: Khách hàng yêu cầu hiệu ứng chữ nhỏ mờ từ trên rơi xuống phóng to rõ ở giữa rồi tiếp tục rơi xuống thu nhỏ mờ biến mất; nâng cấp chế độ 'queue' với khoảng nối trước/sau (enterLead/exitTail) để câu cũ rơi xuống thu nhỏ mượt song song với câu mới rơi từ trên xuống to dần ở giữa (hỗ trợ cả hướng down từ trên xuống và up từ dưới lên).
-  function state(seg, t, rhythm = 0, direction = 'up') {
+  function state(seg, t, rhythm = 0, direction = 'up', previous, next) {
     const start = Number(seg.start) || 0;
     const end = Math.max(start + 0.1, Number(seg.end) || start + 2);
     const dur = end - start;
     const mode = seg.mode || 'queue';
+
+    if (mode === 'fall-dust') return fallDust(start, end, t, previous, next);
 
     if (mode === 'percussion') {
       const age = t - start;
@@ -165,5 +202,5 @@
         words:undefined};
     });
   }
-  return {clean, textAndIcons, phases, state, beatBreath, splitSegment};
+  return {clean, textAndIcons, phases, state, beatBreath, splitSegment, fallLead, dustTail};
 });

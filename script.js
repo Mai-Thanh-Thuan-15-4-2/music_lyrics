@@ -4,6 +4,8 @@
   const $ = (id) => document.getElementById(id);
   const canvas = $('scene'),
     ctx = canvas.getContext('2d', { alpha: false });
+  const mobileCanvas = $('mobileScene');
+  const mobileCtx = mobileCanvas?.getContext('2d', { alpha: false });
   const W = 1600,
     H = 900,
     EXPORT_W = 1920,
@@ -61,7 +63,7 @@
 
   // 2026-11-07: Khách hàng muốn có tùy chọn 'none' (Không dùng hiệu ứng) và kiểu chạy chữ 'queue' (cuộn hàng đợi: từ dưới nhỏ lên giữa to rồi lên trên nhỏ lại biến mất); trước đó thiếu 'none' và 'queue' nên bắt buộc chọn hiệu ứng cũ, do đó cần bổ sung 'none' và 'queue' vào VALID_WEATHERS / VALID_MODES và đặt 'queue' làm mặc định.
   const VALID_WEATHERS = ['none', 'galaxy', 'sun', 'snow', 'rain', 'petal'];
-  const VALID_MODES = ['queue', 'bounce', 'soft', 'slide', 'none', 'poem', 'percussion'];
+  const VALID_MODES = ['queue', 'bounce', 'soft', 'slide', 'none', 'poem', 'percussion', 'fall-dust'];
 
   const DEFAULT = {
     weather: 'galaxy',
@@ -103,6 +105,7 @@
         lyrics: saved.lyrics
           .filter((x) => x && typeof x.text === 'string')
           .map((x) => ({
+            ...x,
             id: x.id || Date.now() + Math.random(),
             text: x.text,
             icon: String(x.icon || ''),
@@ -126,6 +129,10 @@
     activeAudioBlob = null,
     audioReady = false;
   let imageRequest = 0;
+  let motionBackground = null;
+  let motionBackgroundRequest = 0;
+  let fixedNeonForeground = null;
+  let fixedNeonRequest = 0;
   let pcmBuffer = null,
     pcmReady = false,
     pcmSource = null,
@@ -389,7 +396,8 @@
           end: s.end,
           removeBg: s.removeBg,
           bgColor: s.bgColor,
-          tolerance: s.tolerance
+          tolerance: s.tolerance,
+          beatGlow: s.beatGlow || null
         }));
       idbSet('active_stickers', records);
     }, 220);
@@ -473,6 +481,8 @@
     $('quickSong2Btn')?.classList.toggle('active', srcVid === 'EnnNI-RlM40');
     $('quickSong3Btn')?.classList.toggle('active', srcVid === 'n5D2aYJvis8');
     $('quickSong4Btn')?.classList.toggle('active', srcVid === '_ItBpdim1b4');
+    // 2026-11-30: Khách hàng yêu cầu mở nhanh bài "Bạc Phận" (SVabK4a2w-Y) ngay trong giao diện danh sách nhạc; giữ trạng thái active độc lập để không xung đột các bài có sẵn.
+    $('quickSong5Btn')?.classList.toggle('active', srcVid === 'SVabK4a2w-Y');
     $('quickMedleyBtn')?.classList.toggle('active', srcVid.includes('0zJkOay1Ly8_EnnNI-RlM40'));
     clearAllTextArtworks();
     buildList();
@@ -615,6 +625,7 @@
 
   function buildList() {
     const list = $('lyricList');
+    if (!list) return;
     list.innerHTML = '';
     const sorted = sortedLyrics();
     $('lyricCount').textContent = `${sorted.length.toString().padStart(2, '0')} đoạn`;
@@ -691,6 +702,10 @@
     $('seek').value = clamped;
     $('currentTimeLabel').textContent = secText(t);
     $('durationLabel').textContent = secText(duration);
+    $('mobileSeek').max = duration;
+    $('mobileSeek').value = clamped;
+    $('mobileCurrentTime').textContent = secText(t);
+    $('mobileDuration').textContent = secText(duration);
     if ($('sideSeek')) {
       $('sideSeek').max = duration;
       $('sideSeek').value = clamped;
@@ -707,6 +722,8 @@
   function setPlayingUI() {
     $('playBtn').textContent = playing ? '❚❚' : '▶';
     $('playBtn').setAttribute('aria-label', playing ? 'Tạm dừng' : 'Phát');
+    $('mobilePlayBtn').textContent = playing ? '❚❚ Dừng' : '▶ Phát';
+    $('mobilePlayBtn').setAttribute('aria-label', playing ? 'Tạm dừng' : 'Phát');
     $('overlayPlay').classList.toggle('hidden', playing);
     $('overlayPlay').textContent = playing ? '❚❚' : '▶';
     $('musicBars').classList.toggle('paused', !playing);
@@ -754,6 +771,7 @@
       } catch (e) {}
     }
     playing = false;
+    motionBackground?.video.pause();
     previewSegId = null;
     previewSegEnd = null;
     setPlayingUI();
@@ -1026,6 +1044,11 @@
       if (imageURL) URL.revokeObjectURL(imageURL);
       imageURL = url;
       background = img;
+      if (!opts.keepMotion && data.media?.motionBackground) {
+        clearMotionBackground();
+        delete data.media.motionBackground;
+        persist();
+      }
       $('imageName').textContent = name;
       if (!opts.skipSave) {
         idbSet('active_bg', { blob: file, name });
@@ -1326,8 +1349,9 @@
   // 2026-11-15: Khách hàng phản hồi nền bị tĩnh quá chán nhưng trước đó nếu giật theo beat lại khó chịu; nên giữ chuyển động trôi chậm điện ảnh rất êm (zoom 1.02 + 0.004*sin) không bị giật cục theo trống mà khung hình vẫn có sức sống.
   function drawBackground(t) {
     const audioPulse = data.backgroundPulse?.enabled ? SongPulse.level(data, t) : 0;
-    if (background) {
-      const srcCanvas = getScaledBackground() || background;
+    const video = motionBackgroundFrame(t);
+    if (video || background) {
+      const srcCanvas = video || getScaledBackground() || background;
       const zoom = 1.02 + 0.004 * Math.sin(t * 0.14) + audioPulse * (Number(data.backgroundPulse?.zoom) || 0);
       const w = W * zoom,
         h = H * zoom;
@@ -1399,7 +1423,7 @@
     ctx.fillRect(0, 0, W, H);
     const vignette = ctx.createRadialGradient(W * 0.5, H * 0.45, H * 0.08, W * 0.5, H * 0.45, H * 0.85);
     vignette.addColorStop(0, 'rgba(0,0,0,0)');
-    vignette.addColorStop(1, data.backgroundStyle==='illustrated' ? 'rgba(4,5,16,.12)' : 'rgba(4,5,16,.65)');
+    vignette.addColorStop(1, 'rgba(4,5,16,' + (Number.isFinite(data.backgroundVignette) ? clamp(data.backgroundVignette,0,1) : data.backgroundStyle==='illustrated' ? .12 : .65) + ')');
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, W, H);
     const focus = data.titleBackdrop;
@@ -1578,33 +1602,49 @@
 
   const lyricArtwork = new Map();
   // 2026-11-15: Khách hàng phản hồi cỡ chữ quá nhỏ, thanh kéo cỡ chữ không ăn trên 54px và gõ sửa lời ở cột phải không cập nhật lên màn hình; trước đó requestedSize bị khóa Math.min(..., 54) và wordLayout chỉ lấy chữ cũ trong seg.words mà bỏ qua seg.text mới gõ, nên bỏ giới hạn 54px để nhận đúng data.fontSize và luôn tách từ trực tiếp từ parts.text kết hợp nội suy thời gian tự động.
-  function createLyricArtwork(seg) {
+  function createLyricArtwork(seg, mode, style = {}) {
+    const fallDust = mode === 'fall-dust';
+    const localOswald = data.motionTheme === 'wave-wind' && data.font === 'oswald';
+    const family = localOswald ? '"Studio Oswald","Oswald","Segoe UI",Arial,sans-serif'
+      : fallDust && data.font === 'oswald'
+        ? '"Oswald","Studio Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif'
+        : fontFamily();
     const rawIcon = seg.icon || seg.tag || '';
     const parts = NebulaMotion.textAndIcons(seg.text, rawIcon);
     const resolvedIcon = parts.icon || rawIcon;
+    const leadingIcon = String(seg.leadingIcon || '').trim();
     const label = data.font === 'oswald' ? parts.text.toLocaleUpperCase('vi-VN') : parts.text;
-    const requestedSize = clamp(Number(data.fontSize) || 76, 28, 130);
-    const fontReady = isCanvasFontReady(`${fontWeight()} ${requestedSize}px ${fontFamily()}`, label || 'ĐẾN');
+    const requestedSize = clamp(Number(style.size ?? data.fontSize) || 76, 28, 130);
+    const textColor = style.color ?? data.textColor;
+    const accentColor = style.accent ?? data.accentColor;
+    const widthLimit = style.maxWidth ?? data.lyricMaxWidth;
+    const fontReady = fallDust || isCanvasFontReady(`${fontWeight()} ${requestedSize}px ${family}`, label || 'ĐẾN');
     const wordsSignature = Array.isArray(seg.words) && seg.words.length ? seg.words.map(w => `${w.word ?? w.w ?? ''}_${w.start ?? w.t ?? 0}_${w.end ?? 0}`).join('|') : '';
-    const key = JSON.stringify([seg.text, label, resolvedIcon, data.font, data.fontSize, data.textColor, data.accentColor, data.glow, wordsSignature, fontReady]);
+    const key = JSON.stringify([seg.text, label, leadingIcon, resolvedIcon, data.font, requestedSize, textColor, accentColor, data.glow, widthLimit, wordsSignature, fallDust, fontReady]);
     if (lyricArtwork.has(key)) return lyricArtwork.get(key);
 
-    const maxWidth = W * 0.92;
-    const gap = resolvedIcon && label ? requestedSize * 0.26 : 0;
-    ctx.font = `${fontWeight()} ${requestedSize}px ${fontFamily()}`;
+    const maxWidth = Math.min(W * 0.92, Math.max(220, Number(widthLimit) || W * 0.92));
+    const iconGap = label ? requestedSize * 0.26 : 0;
+    ctx.font = `${fontWeight()} ${requestedSize}px ${family}`;
     const measured = ctx.measureText(label).width;
     ctx.font = `${requestedSize * 0.76}px "Segoe UI Emoji",sans-serif`;
+    const leadingMeasured = leadingIcon ? ctx.measureText(leadingIcon).width : 0;
     const iconMeasured = resolvedIcon ? ctx.measureText(resolvedIcon).width : 0;
-    const size = requestedSize * Math.min(1, maxWidth / Math.max(1, measured + gap + iconMeasured));
+    const leadingSpan = leadingIcon ? leadingMeasured + iconGap : 0;
+    const trailingSpan = resolvedIcon ? iconMeasured + iconGap : 0;
+    const size = requestedSize * Math.min(1, maxWidth / Math.max(1, leadingSpan + measured + trailingSpan));
     const ratio = size / requestedSize;
-    const textWidth = measured * ratio, iconWidth = iconMeasured * ratio, spacing = gap * ratio;
-    const totalWidth = textWidth + spacing + iconWidth;
+    const textWidth = measured * ratio;
+    const leadingWidth = leadingMeasured * ratio;
+    const iconWidth = iconMeasured * ratio;
+    const totalWidth = (leadingSpan + measured + trailingSpan) * ratio;
+    const textCenterX = -totalWidth / 2 + leadingSpan * ratio + textWidth / 2;
     const pad = 40, height = Math.ceil(size * 2.1 + pad * 2);
 
     let wordLayout = null;
     const liveTokens = parts.text.trim() ? parts.text.trim().split(/\s+/) : [];
     if (liveTokens.length > 0) {
-      ctx.font = `${fontWeight()} ${size}px ${fontFamily()}`;
+      ctx.font = `${fontWeight()} ${size}px ${family}`;
       const spaceW = ctx.measureText(' ').width;
       let curX = 0;
       const validEntries = [];
@@ -1656,22 +1696,35 @@
       layer.width=Math.ceil(layer.displayWidth*resolution); layer.height=Math.ceil(height*resolution);
       const g = layer.getContext('2d');
       g.scale(resolution,resolution);
-      g.font = icon ? `${size * 0.76}px "Segoe UI Emoji",sans-serif` : `${fontWeight()} ${size}px ${fontFamily()}`;
+      g.font = icon ? `${size * 0.76}px "Segoe UI Emoji",sans-serif` : `${fontWeight()} ${size}px ${family}`;
       g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillStyle = data.textColor || '#fff5fa';
+      g.fillStyle = textColor || '#fff5fa';
       g.shadowColor = '#1d0e30'; g.shadowBlur = 5*resolution; g.shadowOffsetY = 2*resolution;
       g.fillText(text, layer.displayWidth/2, height/2);
       if (!icon) {
-        g.shadowOffsetY = 0; g.shadowColor = data.accentColor || '#f2a6d5';
+        g.shadowOffsetY = 0; g.shadowColor = accentColor || '#f2a6d5';
         g.shadowBlur = Number(data.glow) * 0.18*resolution;
         g.fillText(text, layer.displayWidth/2, height/2);
       }
       return layer;
     }
-    const art = {label, icon:resolvedIcon, size, totalWidth, textWidth, iconWidth, spacing,
-      text:raster(label, textWidth, false), symbol:raster(resolvedIcon, iconWidth, true), wordLayout};
+    const art = {
+      label, icon: resolvedIcon, size, totalWidth, textWidth, textCenterX,
+      text: raster(label, textWidth, false), wordLayout,
+      leadingSymbol: raster(leadingIcon, leadingWidth, true),
+      leadingX: -totalWidth / 2 + leadingWidth / 2,
+      symbol: raster(resolvedIcon, iconWidth, true),
+      trailingX: totalWidth / 2 - iconWidth / 2
+    };
+    if (fallDust && art.text) {
+      const dustSource = document.createElement('canvas');
+      dustSource.width = art.text.displayWidth;
+      dustSource.height = art.text.displayHeight;
+      dustSource.getContext('2d', { willReadFrequently: true }).drawImage(art.text, 0, 0, dustSource.width, dustSource.height);
+      art.dust = TelegramDust.artFromCanvas(dustSource, Math.round(art.textWidth));
+    }
     if (lyricArtwork.size > 24) lyricArtwork.clear();
-    if (isCanvasFontReady(`${fontWeight()} ${Math.round(size)}px ${fontFamily()}`, label || 'ĐẾN')) {
+    if (fallDust || isCanvasFontReady(`${fontWeight()} ${Math.round(size)}px ${family}`, label || 'ĐẾN')) {
       lyricArtwork.set(key, art);
     }
     return art;
@@ -1703,7 +1756,7 @@
     return { main: { ...seg, text, words: mainWords }, backing };
   }
 
-  function renderLyricSegment(seg, t, centered = false) {
+  function renderLyricSegment(seg, t, centered = false, previous, next) {
     // Reject inactive cues before measuring or rasterizing any text.
     const activeMode = seg.songPart === 2 && VALID_MODES.includes(seg.mode)
       ? seg.mode
@@ -1713,9 +1766,9 @@
     const dir = seg.songPart === 2 ? 'down' : data.lyricDirection;
     const motion = centered
       ? centeredVocalMotion(seg, t)
-      : NebulaMotion.state({ ...seg, mode: activeMode }, t, NebulaMotion.beatBreath(data.beatEffect,t), dir);
+      : NebulaMotion.state({ ...seg, mode: activeMode }, t, NebulaMotion.beatBreath(data.beatEffect,t), dir, previous, next);
     if (!motion) return null;
-    const art = createLyricArtwork(seg);
+    const art = createLyricArtwork(seg, motion.mode);
     return {...motion, art, lines:[art.label], size:art.size, lineHeight:art.size*1.4, activeNow:true, priority:100};
   }
 
@@ -2142,14 +2195,14 @@
     ctx.restore();
   }
 
-  function instrumentalVisibility(t) {
+  function instrumentalVisibility(t, lead = 2, tail = 0.4, fade = 0.8) {
     let visibility = 1;
     for (const seg of sortedLyrics()) {
-      const begin = Math.max(0, seg.start - 2);
-      const end = seg.end + 0.4;
+      const begin = Math.max(0, seg.start - lead);
+      const end = seg.end + tail;
       if (t >= begin && t <= end) return 0;
       const distance = t < begin ? begin - t : t - end;
-      visibility = Math.min(visibility, clamp(distance / 0.8, 0, 1));
+      visibility = Math.min(visibility, clamp(distance / fade, 0, 1));
     }
     return visibility;
   }
@@ -3332,11 +3385,54 @@
     ctx.restore();
   }
 
+  function drawPlainIntro(t, intro) {
+    const start = Number(intro.start) || 0;
+    const end = Number(intro.end) || 5;
+    if (t < start || t >= end) return;
+    const title = String(intro.title || data.songTitle || '').trim();
+    if (!title) return;
+    const [lead, ...headline] = title.split(/\r?\n/u);
+    const appear = smooth((t - start) / 0.55);
+    ctx.save();
+    ctx.globalAlpha = appear * smooth((end - t) / 0.65);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff8f5';
+    ctx.shadowColor = 'rgba(10, 6, 26, 0.58)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 2;
+    if (headline.length) {
+      const centerY = Number.isFinite(intro.centerY) ? clamp(intro.centerY, 0.2, 0.8) : 0.238;
+      ctx.translate(W / 2, H * centerY + 12 * (1 - appear));
+      ctx.shadowColor = 'rgba(10, 6, 26, 0.82)';
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 4;
+      ctx.font = `500 40px "Studio Oswald", ${fontFamily()}`;
+      ctx.letterSpacing = '10px';
+      ctx.fillStyle = '#ffddc9';
+      ctx.fillText(lead, 0, -132, W * 0.80);
+
+      ctx.font = `700 126px "Studio Oswald", ${fontFamily()}`;
+      ctx.letterSpacing = '4px';
+      const ink = ctx.createLinearGradient(0, -58, 0, 58);
+      ink.addColorStop(0, '#fff9f0');
+      ink.addColorStop(1, '#ffd2ac');
+      ctx.fillStyle = ink;
+      ctx.fillText(headline.join(' '), 0, 0, W * 0.84);
+    } else {
+      ctx.font = `700 82px ${fontFamily()}`;
+      ctx.fillText(lead, W / 2, H * 0.205, W * 0.80);
+    }
+    ctx.restore();
+  }
+
   function drawIntro(t) {
+    if (data.remixDynamics?.enabled) { RemixDynamics.title(ctx, data, t); return; }
     const intro=data.intro;
     if (intro?.enabled) {
       if(intro.style==='gradient-title') SongPulse.title(ctx, data, t, fontFamily());
       else if(intro.style==='city-vocal') CityVocal.title(ctx, data, t, fontFamily());
+      else if(intro.style==='plain-title') drawPlainIntro(t, intro);
       else if(intro.style==='neon') drawNeonIntro(t, intro);
       else if(intro.style==='percussion') drawPercussionIntro(t, intro);
       else if(intro.style==='ballad') drawBalladIntro(t);
@@ -3461,7 +3557,200 @@
     ctx.restore();
   }
 
+  let instrumentalDancerAtlases = new Map();
+
+  async function loadInstrumentalDancers(config) {
+    const previous = instrumentalDancerAtlases;
+    const atlases = new Map();
+    instrumentalDancerAtlases = atlases;
+    const variants = [config, config?.interlude].filter(variant => variant?.src);
+    await Promise.all(variants.map(async variant => {
+      const url = new URL(variant.src, location.href);
+      if (url.origin !== location.origin) throw new Error('invalid dancer source');
+      const { fps, columns, frameWidth, frameHeight, frameCount, frameEndsMs } = variant;
+      const validTiming = frameEndsMs
+        ? frameEndsMs.length === frameCount && frameEndsMs.every((end, i) =>
+          Number.isInteger(end) && end > (frameEndsMs[i - 1] ?? 0))
+        : Number.isFinite(fps) && fps > 0;
+      if (![columns, frameWidth, frameHeight, frameCount].every(value => Number.isInteger(value) && value > 0)
+        || !validTiming) throw new Error('invalid dancer atlas layout');
+
+      let image = previous.get(variant.src);
+      if (!image) {
+        image = new Image();
+        image.src = url.href;
+        await image.decode();
+      }
+      if (image.naturalWidth !== columns * frameWidth
+        || image.naturalHeight < Math.ceil(frameCount / columns) * frameHeight) throw new Error('invalid dancer atlas dimensions');
+      atlases.set(variant.src, image);
+    }));
+  }
+
+  function drawInstrumentalDancers(t, baseline, opacity) {
+    if (opacity < 0.004) return;
+    const dancers = data.instrumentalDancers;
+    const interlude = dancers.interlude;
+    const config = interlude && t >= interlude.start && t < interlude.end ? interlude : dancers;
+    const image = instrumentalDancerAtlases.get(config.src);
+    if (!image) return;
+
+    const { fps, columns, frameWidth, frameHeight, frameCount, frameEndsMs } = config;
+    const localTime = Math.max(0, t - (config.start ?? 0));
+    const elapsedMs = frameEndsMs ? Math.floor(localTime * 1000 + 0.000001) % frameEndsMs.at(-1) : 0;
+    const frame = frameEndsMs
+      ? frameEndsMs.findIndex(end => end > elapsedMs)
+      : Math.floor(localTime * fps) % frameCount;
+    const sourceX = (frame % columns) * frameWidth;
+    const sourceY = Math.floor(frame / columns) * frameHeight;
+    const height = config.height ?? 220;
+    const width = height * frameWidth / frameHeight;
+    const y = baseline - height * 0.56;
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    for (const offset of [-166, 0, 166]) {
+      ctx.drawImage(image, sourceX, sourceY, frameWidth, frameHeight,
+        W / 2 + offset - width / 2, y, width, height);
+    }
+    ctx.restore();
+  }
+
+  function drawInstrumentalHeadphones(y, opacity, strength) {
+    if (opacity < 0.004) return;
+    ctx.save();
+    ctx.translate(W / 2, y);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const halo = ctx.createRadialGradient(0, 0, 8, 0, 0, 118);
+    halo.addColorStop(0, 'rgba(19, 134, 255, 0.27)');
+    halo.addColorStop(1, 'rgba(19, 134, 255, 0)');
+    ctx.globalAlpha = opacity * (0.48 + strength * 0.52);
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = halo;
+    ctx.fillRect(-118, -118, 236, 236);
+    ctx.globalCompositeOperation = 'source-over';
+
+    const metal = ctx.createLinearGradient(0, -106, 0, 42);
+    metal.addColorStop(0, '#f1f8ff');
+    metal.addColorStop(0.52, '#c0d1eb');
+    metal.addColorStop(1, '#7388b4');
+    ctx.globalAlpha = opacity;
+    ctx.beginPath();
+    ctx.moveTo(-91, 9);
+    ctx.bezierCurveTo(-91, -47, -58, -107, 0, -107);
+    ctx.bezierCurveTo(58, -107, 91, -47, 91, 9);
+    ctx.strokeStyle = '#122042';
+    ctx.lineWidth = 12;
+    ctx.stroke();
+    ctx.strokeStyle = metal;
+    ctx.lineWidth = 6.5;
+    ctx.stroke();
+
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * 90, 9);
+      ctx.rotate(side * 0.23);
+      ctx.fillStyle = '#142449';
+      ctx.beginPath();
+      ctx.roundRect(-17, -32, 34, 64, 12);
+      ctx.fill();
+      ctx.fillStyle = metal;
+      ctx.beginPath();
+      ctx.roundRect(-14 + side * 3, -28, 28, 56, 10);
+      ctx.fill();
+      ctx.fillStyle = '#245080';
+      ctx.beginPath();
+      ctx.roundRect(-2 - side * 8, -23, 4, 46, 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const beat = [
+      [-66, 0], [-46, 0], [-37, -8], [-30, 5], [-23, 0], [-15, 0],
+      [-3, -36], [5, 33], [17, -16], [27, 0], [38, 0], [46, -6], [52, 0], [66, 0]
+    ];
+    const amplitude = 0.78 + 0.45 * strength;
+    ctx.beginPath();
+    for (const [index, [x, offset]] of beat.entries()) {
+      if (index === 0) ctx.moveTo(x, offset * amplitude);
+      else ctx.lineTo(x, offset * amplitude);
+    }
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = opacity * (0.17 + strength * 0.20);
+    ctx.lineWidth = 13;
+    ctx.strokeStyle = '#2498ff';
+    ctx.stroke();
+    ctx.globalAlpha = opacity * (0.47 + strength * 0.31);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#21c9ff';
+    ctx.stroke();
+    ctx.globalAlpha = opacity;
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = '#d9f9ff';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawInstrumentalWaves(t) {
+    const visibility = smooth(instrumentalVisibility(t, NebulaMotion.fallLead, NebulaMotion.dustTail, 0.54));
+    if (!data.beatEffect?.enabled || visibility < 0.004) return;
+    const bass = (spectrumAt(t, 0) + spectrumAt(t, 1) + spectrumAt(t, 2)) / 3;
+    const pulse = beatPulse(t);
+    const intro = data.intro;
+    const introEnd = Number(intro?.end) || 5;
+    const title = intro?.enabled
+      ? smooth((t - (Number(intro.start) || 0)) / 0.55) * smooth((introEnd - t) / 0.65)
+      : 0;
+    const centerOpacity = (intro?.enabled ? smooth((t - introEnd) / 0.45) : 1) * visibility;
+    const dancers = data.instrumentalDancers;
+    const outer = W * 0.045;
+    const openSpan = dancers ? 0.291 : 0.36;
+    const span = W * (openSpan + (0.20 - openSpan) * title);
+    const baseline = H * 0.55;
+    const bars = 25;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.globalCompositeOperation = 'screen';
+    const light = ctx.createLinearGradient(0, baseline - 74, 0, baseline + 74);
+    light.addColorStop(0, '#1670da');
+    light.addColorStop(0.39, '#45caff');
+    light.addColorStop(0.50, '#c3f2ff');
+    light.addColorStop(0.61, '#45caff');
+    light.addColorStop(1, '#1670da');
+    ctx.strokeStyle = light;
+    for (let i = 0; i < bars; i++) {
+      const u = i / (bars - 1);
+      const edge = (0.18 + 0.82 * Math.sin(Math.PI * u) ** 0.7);
+      const cluster = Math.sin(Math.PI * ((i % 8) / 8)) ** 1.6;
+      const band = 1 + (i * 3) % 15;
+      const power = 0.56 * spectrumAt(t, band) + 0.27 * bass + 0.17 * pulse;
+      const reach = 2 + edge * (3 + 50 * cluster) * (0.42 + 0.99 * power);
+      const x = outer + span * u;
+      const lineWidth = 3.1 + 2.9 * cluster;
+      ctx.beginPath();
+      ctx.moveTo(x, baseline - reach);
+      ctx.lineTo(x, baseline + reach);
+      ctx.moveTo(W - x, baseline - reach);
+      ctx.lineTo(W - x, baseline + reach);
+      ctx.globalAlpha = visibility * (0.11 + 0.15 * power);
+      ctx.lineWidth = lineWidth + 8;
+      ctx.stroke();
+      ctx.globalAlpha = visibility * (0.63 + 0.32 * power);
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+    }
+    ctx.restore();
+    if (dancers) drawInstrumentalDancers(t, baseline, centerOpacity);
+    else drawInstrumentalHeadphones(baseline, centerOpacity, clamp(0.42 * bass + 1.3 * pulse, 0, 1));
+  }
+
   function drawInstrumental(t) {
+    if (data.instrumentalVisuals === 'waves') {
+      drawInstrumentalWaves(t);
+      return;
+    }
     if (data.motionTheme === 'percussion') {
       drawPercussionInstrumental(t);
       return;
@@ -3775,7 +4064,17 @@
   }
 
   function drawWords(t) {
+    if (data.remixDynamics?.enabled) { RemixDynamics.lyrics(ctx, data, t); return; }
+    if (data.speakerLyrics?.enabled) {
+      SpeakerLyrics.draw(ctx, data, t, fontFamily());
+      return;
+    }
     if (data.motionTheme === 'telegram-dust') {
+      if (data.splitFallLyrics?.enabled) {
+        TelegramDust.drawTitle(ctx, data, t, fontFamily());
+        SplitFallLyrics.draw(ctx, data, t, fontFamily());
+        return;
+      }
       if (data.ufoLyrics?.enabled) {
         TelegramDust.drawTitle(ctx, data, t, fontFamily());
         UfoLyrics.draw(ctx, data, t, fontFamily());
@@ -3797,6 +4096,24 @@
       return;
     }
     const sorted = sortedLyrics();
+    // 2026-11-29: Khách hàng yêu cầu nâng cấp toàn diện hiệu ứng bài Sóng Gió có chiều sâu, intro và phản ứng nhịp nhạc thay vì chỉ chữ tĩnh lặp lại; trước đó chỉ truyền editorial/size/portrait nên SongWaveWind không biết nhịp audioPulse hay tiêu đề bài, nay truyền đủ songTitle, artist, duration và audioPulse.
+    if (data.motionTheme === 'wave-wind') {
+      const styleKey = JSON.stringify([data.font, data.fontSize, data.textColor, data.accentColor, data.glow,
+        data.lyricMaxWidth, document.fonts.status]);
+      SongWaveWind.draw(ctx, sorted, t, W, H, styleKey,
+        (seg, style) => createLyricArtwork(seg, 'none', style),
+        data.waveEditorial?.portrait?.enabled ? {
+          editorial: data.waveEditorial,
+          size: Number(data.fontSize) || 62,
+          portrait: () => drawFixedNeonForeground(t),
+          songTitle: data.songTitle,
+          artist: data.artist,
+          duration: data.duration,
+          pulse: SongPulse.level(data, t),
+          audioPulse: data.audioPulse
+        } : undefined);
+      return;
+    }
     if (data.motionTheme === 'percussion' && data.lyricMode === 'percussion' && data.kineticLyrics) {
       drawPercussionTypography(sorted, t);
       return;
@@ -3807,21 +4124,24 @@
 
     for (let i = 0; i < sorted.length; i++) {
       const seg = sorted[i];
-      if (t < seg.start - 0.35) break;
-      if (t > seg.end + tail) continue;
+      if (t < seg.start - NebulaMotion.fallLead) break;
+      const fallDust = (seg.songPart === 2 ? seg.mode : data.lyricMode) === 'fall-dust';
+      if (t < seg.start - (fallDust ? NebulaMotion.fallLead : 0.35)) continue;
+      if (t > seg.end + (fallDust ? NebulaMotion.dustTail : tail)) continue;
       const { main, backing } = data.timedBackingVocals
         ? splitBackingVocals(seg)
         : { main: seg, backing: [] };
       const intro = data.intro;
       const opening = seg.start < Number(intro?.lyricLockUntil) ||
         (i < 2 && intro?.enabled && intro.style === 'neon');
-      const nextStart = sorted[i + 1]?.start ?? Infinity;
+      const next = sorted[i + 1];
+      const nextStart = next?.start ?? Infinity;
       const mainCue = backing.length && main.end > nextStart ? { ...main, end: nextStart } : main;
-      const item = renderLyricSegment(mainCue, t, opening || backing.length > 0);
+      const item = renderLyricSegment(mainCue, t, opening || backing.length > 0, sorted[i - 1], next);
       for (const vocal of backing) {
         if (t >= vocal.start && t < vocal.end + BACKING_DISSOLVE_DURATION) activeBacking.push(vocal);
       }
-      if (item && (item.opacity ?? 1) > 0.008) {
+      if (item && Math.max(item.opacity ?? 1, item.dustOpacity ?? 0) > 0.008) {
         visibleItems.push({ seg, item });
       }
     }
@@ -3831,7 +4151,7 @@
     visibleItems.sort((a, b) => (a.item.opacity ?? 1) - (b.item.opacity ?? 1));
 
     // 2026-11-16: Khách hàng yêu cầu khi tựa bài hát còn hiển thị ở đầu bài thì chữ lời hát nằm thấp phía dưới để không đụng tựa bài, và ngay khi tựa bài vừa biến mất thì chữ tự động đẩy mượt lên giữa màn hình (H * 0.50); nội suy baseY theo trạng thái hiển thị của intro.
-    let baseY = H * (data.position === 'upper' ? 0.33 : data.position === 'lower' ? 0.64 : 0.5);
+    let baseY = Number.isFinite(data.lyricCenterY) ? data.lyricCenterY : H * (data.position === 'upper' ? 0.33 : data.position === 'lower' ? 0.64 : 0.5);
     if (data.position !== 'upper' && data.intro?.enabled && (data.intro?.style === 'homecoming-remix' || data.intro?.style === 'twilight-eternal')) {
       const introStart = Number(data.intro.start) || 0;
       const introEnd = Number(data.intro.end) || 19.2;
@@ -3858,17 +4178,30 @@
       const art = item.art;
       const visibleOpacity = clamp(item.opacity ?? 1, 0, 1);
       const edgeFade = clamp(item.edgeFade ?? 0, 0, 1);
+      const centerX = (Number.isFinite(data.lyricCenterX) ? data.lyricCenterX : W * 0.5) + (item.offsetX || 0);
+      const centerY = baseY + (item.offsetY || 0);
+      const scale = item.scale || 1;
+      const textCenterX = art.textCenterX;
+      const focusWeight = 1 - edgeFade;
+      const lineLift = -breath * clamp(Number(data.lyricBeatLift ?? 2.6), 0, 36) * focusWeight;
+      const lineScale = 1 + breath * 0.014 * focusWeight;
+      const dissolving = art.dust && item.dustAge != null;
+      if (dissolving) {
+        TelegramDust.drawArtItems(ctx, [{
+          art: art.dust,
+          pose: { x: centerX + scale * textCenterX, y: centerY + scale * lineLift, scale: scale * lineScale, angle: 0, alpha: 1 },
+          elapsed: item.dustAge,
+          dustOpacity: item.dustOpacity
+        }]);
+      }
+      if (visibleOpacity < 0.008) continue;
 
       ctx.save();
-      ctx.translate(W * 0.5 + (item.offsetX || 0), baseY + (item.offsetY || 0));
-      ctx.scale(item.scale || 1, item.scale || 1);
+      ctx.translate(centerX, centerY);
+      ctx.scale(scale, scale);
       ctx.globalAlpha = visibleOpacity;
 
-      if (art.text) {
-        const textCenterX = -art.totalWidth / 2 + art.textWidth / 2;
-        const focusWeight = 1 - edgeFade;
-        const lineLift = -breath * clamp(Number(data.lyricBeatLift ?? 2.6), 0, 36) * focusWeight;
-        const lineScale = 1 + breath * 0.014 * focusWeight;
+      if (art.text && !dissolving) {
         ctx.save();
         ctx.translate(textCenterX, lineLift);
         ctx.scale(lineScale, lineScale);
@@ -3884,8 +4217,7 @@
 
         ctx.drawImage(art.text, -art.text.displayWidth / 2, -art.text.displayHeight / 2, art.text.displayWidth, art.text.displayHeight);
         ctx.restore();
-      } else if (art.label) {
-        const textCenterX = -art.totalWidth / 2 + art.textWidth / 2;
+      } else if (!art.text && art.label) {
         ctx.font = `${fontWeight()} ${art.size}px ${fontFamily()}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -3893,15 +4225,15 @@
         ctx.fillText(art.label, textCenterX, 0);
       }
 
-      if (art.symbol) {
-        const x = art.totalWidth / 2 - art.iconWidth / 2;
+      if (art.leadingSymbol || art.symbol) {
         const floatY = Math.sin(t * 2.4 + Number(seg.start || 0)) * 3.0 - pulse * 4.5;
         const iconScale = 1 + 0.035 * Math.sin(t * 2.8 + Number(seg.start || 0)) + pulse * 0.08;
-        ctx.save();
-        ctx.translate(x, floatY);
-        ctx.scale(iconScale, iconScale);
-        ctx.drawImage(art.symbol, -art.symbol.displayWidth / 2, -art.symbol.displayHeight / 2, art.symbol.displayWidth, art.symbol.displayHeight);
-        ctx.restore();
+        for (const [symbol, x] of [[art.leadingSymbol, art.leadingX], [art.symbol, art.trailingX]]) {
+          if (!symbol) continue;
+          const width = symbol.displayWidth * iconScale;
+          const height = symbol.displayHeight * iconScale;
+          ctx.drawImage(symbol, x - width / 2, floatY - height / 2, width, height);
+        }
       }
       ctx.restore();
     }
@@ -4099,6 +4431,55 @@
     return st._processedStatic;
   }
 
+  // Cache alpha-derived glow layers; only their intensity follows the audio.
+  function drawBeatStickerGlow(st, src, box, t) {
+    const fx = st.beatGlow;
+    if (!fx?.enabled || !data.audioPulse?.values?.length) return;
+    const sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height;
+    const ratio = Math.min(1, 1000 / Math.max(sw, sh));
+    const w = Math.round(sw * ratio), h = Math.round(sh * ratio), pad = 64;
+    const key = [w, h, fx.color, fx.secondaryColor, fx.radius, fx.outlineWidth].join('|');
+    if (!st._beatGlowArt || st._beatGlowArt.key !== key || st._beatGlowArt.source !== src) {
+      const make = () => { const c = document.createElement('canvas'); c.width = w + pad * 2; c.height = h + pad * 2; return c; };
+      const tint = make(), tg = tint.getContext('2d');
+      tg.drawImage(src, pad, pad, w, h);
+      tg.globalCompositeOperation = 'source-in';
+      const color = tg.createLinearGradient(0, pad, w + pad, h + pad);
+      color.addColorStop(0, fx.color || '#ffad4d');
+      color.addColorStop(1, fx.secondaryColor || '#ff42b5');
+      tg.fillStyle = color; tg.fillRect(0, 0, tint.width, tint.height);
+      const cut = make(), cg = cut.getContext('2d');
+      cg.drawImage(src, pad, pad, w, h);
+      const pixels = cg.getImageData(0, 0, cut.width, cut.height);
+      for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = pixels.data[i] > 16 ? 255 : 0;
+      cg.putImageData(pixels, 0, 0);
+      const halo = make(), hg = halo.getContext('2d');
+      hg.filter = 'blur(' + Math.max(3, Math.min(28, Number(fx.radius) || 16)) + 'px)';
+      hg.drawImage(tint, 0, 0); hg.filter = 'none';
+      hg.globalCompositeOperation = 'destination-out'; hg.drawImage(cut, 0, 0);
+      const edge = make(), eg = edge.getContext('2d');
+      const radius = Math.max(.6, Math.min(5, Number(fx.outlineWidth) || 1.8));
+      for (let i = 0; i < 16; i++) {
+        const angle = i / 16 * Math.PI * 2;
+        eg.drawImage(tint, Math.cos(angle) * radius, Math.sin(angle) * radius);
+      }
+      eg.globalCompositeOperation = 'destination-out'; eg.drawImage(cut, 0, 0);
+      st._beatGlowArt = { key, source: src, halo, edge, w, h, pad };
+    }
+    const art = st._beatGlowArt, pulse = SongPulse.level(data, t);
+    const baseline = clamp(Number(fx.baseline) || .08, 0, 1);
+    const amount = clamp(Number(fx.amount) || 1, 0, 2);
+    const alpha = ctx.globalAlpha, k = box.w / art.w;
+    const args = [box.left - art.pad * k, box.top - art.pad * k, art.halo.width * k, art.halo.height * k];
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = alpha * Math.min(1, baseline + pulse * amount);
+    ctx.drawImage(art.halo, ...args);
+    ctx.globalAlpha = alpha * Math.min(1, baseline * 1.3 + Math.pow(pulse, .8) * amount * .9);
+    ctx.drawImage(art.edge, ...args);
+    ctx.restore();
+  }
+
   function drawStickers(t, targetLayer) {
     for (const st of stickers) {
       if ((st.layer || 'front') !== targetLayer) continue;
@@ -4154,6 +4535,7 @@
       const box = getStickerBox(st);
       ctx.save();
       ctx.globalAlpha = baseAlpha;
+      drawBeatStickerGlow(st, src, box, t);
       ctx.drawImage(src, box.left, box.top, box.w, box.h);
       ctx.restore();
     }
@@ -4335,7 +4717,8 @@
         effectDuration: Number.isFinite(entry.effectDuration) ? entry.effectDuration : 0.6,
         removeBg: Boolean(entry.removeBg),
         bgColor: entry.bgColor || corner.hex,
-        tolerance: Number.isFinite(entry.tolerance) ? entry.tolerance : 32
+        tolerance: Number.isFinite(entry.tolerance) ? entry.tolerance : 32,
+        beatGlow: entry.beatGlow && typeof entry.beatGlow === 'object' ? { ...entry.beatGlow } : null
       };
       stickers.push(st);
       selectedStickerId = String(st.id);
@@ -4506,10 +4889,56 @@
   let lastDrawnTime = NaN;
   // 2026-11-15: Khách hàng phản hồi hiệu ứng tự zoom lớn nhỏ rất khó chịu; trước đó draw(t) tính cameraScale nhấp nhô theo beatPulse(t)*.025 trên mỗi nhịp trống làm toàn bộ khung cảnh phóng to thu nhỏ liên tục, nên bỏ cameraScale để giữ khung hình ổn định tuyệt đối.
   function draw(t) {
+    drawScene(t);
+    if (mobileCtx && !recording() && !isExporting) {
+      mobileCtx.drawImage(canvas, 0, 0, mobileCanvas.width, mobileCanvas.height);
+    }
+  }
+
+  function drawScene(t) {
     lastDrawnTime = t;
     ctx.setTransform(canvas.width/W, 0, 0, canvas.height/H, 0, 0);
     ctx.save();
     ctx.clearRect(0, 0, W, H);
+    if (data.motionTheme === 'rising-phrase') {
+      if (background || motionBackground) drawBackground(t);
+      else RisingPhrase.backdrop(ctx, t);
+      const pulse = SongPulse.level(data, t);
+      RisingPhrase.spectrum(ctx, data, t, pulse);
+      drawFixedNeonForeground(t);
+      RisingPhrase.instrumentalWaves(ctx, data, t, pulse);
+      RisingPhrase.hornWaves(ctx, data, t);
+      drawStickers(t, 'behind');
+      RisingPhrase.draw(ctx, data, t, fontFamily());
+      drawStickers(t, 'front');
+      drawStickerSelection(t);
+      ctx.restore();
+      return;
+    }
+    if (data.motionTheme === 'battlefield-lyrics') {
+      if (data.battlefieldScene?.enabled) BattlefieldScene.draw(ctx, data, t);
+      else drawBackground(t);
+      HorizonWaves.draw(ctx, data, t);
+      BattlefieldScene.lyrics(ctx, data, t, fontFamily());
+      ctx.restore();
+      return;
+    }
+    if (data.motionTheme === 'road-lyrics') {
+      const roadView = RoadLyrics.view(ctx, data, t, fontFamily());
+      if (data.battlefieldScene?.enabled) BattlefieldScene.draw(ctx, data, t, roadView);
+      else drawBackground(t);
+      RoadLyrics.draw(ctx, data, t, fontFamily(), roadView);
+      ctx.restore();
+      return;
+    }
+    if (data.motionTheme === 'staircase-lyrics') {
+      const stairView = StaircaseLyrics.view(ctx, data, t, fontFamily());
+      if (data.battlefieldScene?.enabled) BattlefieldScene.draw(ctx, data, t, stairView);
+      else drawBackground(t);
+      StaircaseLyrics.draw(ctx, data, t, fontFamily(), stairView);
+      ctx.restore();
+      return;
+    }
     if (data.motionTheme === 'vinyl-sleeve' && data.vinylLayout) {
       VinylSleeve.draw(ctx, data, t, () => drawStickers(t, 'behind'));
       drawStickers(t, 'front');
@@ -4518,6 +4947,26 @@
       return;
     }
     drawBackground(t);
+    if (data.motionTheme !== 'wave-wind' || !data.waveEditorial?.portrait?.enabled) drawFixedNeonForeground(t);
+    SpeakerLyrics.drawSpeakers(ctx, data, t);
+    // 2026-11-29: Khách hàng yêu cầu bài "Cứ Đi Rồi Sẽ Đến" có cảnh núi đồi và mặt biển, lời hát có bóng phản chiếu dưới mặt biển kèm hiệu ứng ngày/đêm, gió thổi và sóng xô; bổ sung nhánh theme coastal-horizon độc lập không ảnh hưởng các bài cũ.
+    if (data.motionTheme === 'coastal-horizon') {
+      CoastalHorizon.draw(ctx, data, t, W, H);
+      drawStickers(t, 'behind');
+      drawStickers(t, 'front');
+      drawStickerSelection(t);
+      ctx.restore();
+      return;
+    }
+    // 2026-11-30: Khách hàng yêu cầu dựng bài "Bạc Phận" bằng giao diện cảnh hiên nhà chiều thu hoa rơi và hiệu ứng lời hát code trực tiếp trên Canvas không cần ảnh tạo sẵn; tách nhánh motionTheme autumn-porch độc lập để không ảnh hưởng các bài khác.
+    if (data.motionTheme === 'autumn-porch' && window.AutumnPorch) {
+      AutumnPorch.draw(ctx, data, t, W, H);
+      drawStickers(t, 'behind');
+      drawStickers(t, 'front');
+      drawStickerSelection(t);
+      ctx.restore();
+      return;
+    }
     if (data.motionTheme === 'sunset-memory') {
       SunsetMemory.draw(ctx, data, t);
       drawStickers(t, 'behind');
@@ -4541,7 +4990,10 @@
       DanceEnsemble.draw(ctx, data, t);
     }
     if (!danceSection && ['city-vocal', 'sky-dissolve', 'telegram-dust'].includes(data.motionTheme) && data.instrumentalSpectrum) StoneShatter.spectrum(ctx, data, t);
+    drawNeonGaps(t);
+    if (data.remixDynamics?.enabled) RemixDynamics.music(ctx, data, t);
     drawWords(t);
+    if (data.remixDynamics?.enabled) RemixDynamics.lens(ctx, data, t);
     drawStickers(t, 'front');
     drawStickerSelection(t);
     ctx.restore();
@@ -4676,6 +5128,7 @@
 
   // Control connections
   $('playBtn').addEventListener('click', togglePlay);
+  $('reloadStudioBtn').addEventListener('click', () => window.location.reload());
   $('overlayPlay').addEventListener('click', togglePlay);
   canvas.addEventListener('click', () => {
     if (canvasStickerInteracted) {
@@ -4934,6 +5387,8 @@
     previewSegEnd = null;
     setTime(Number(e.target.value));
   });
+  $('mobilePlayBtn').addEventListener('click', togglePlay);
+  $('mobileSeek').addEventListener('input', (e) => setTime(Number(e.target.value)));
   if ($('sidePlayBtn')) $('sidePlayBtn').addEventListener('click', togglePlay);
   if ($('sideRewBtn')) $('sideRewBtn').addEventListener('click', () => setTime(time() - 2));
   if ($('sideFwdBtn')) $('sideFwdBtn').addEventListener('click', () => setTime(time() + 2));
@@ -4983,6 +5438,11 @@
   });
   let debugSpaceTimer = 0;
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'F5') {
+      e.preventDefault();
+      if (!e.repeat) location.reload();
+      return;
+    }
     if (e.code !== 'Space' || e.repeat || debugSpaceTimer) return;
     debugSpaceTimer = window.setTimeout(() => {
       debugSpaceTimer = 0;
@@ -5082,7 +5542,7 @@
     el.addEventListener('change', onControlUpdate);
   }
 
-  $('lyricList').addEventListener('input', (e) => {
+  $('lyricList')?.addEventListener('input', (e) => {
     const field = e.target.dataset.field;
     if (!field) return;
     const item = e.target.closest('.lyric-item');
@@ -5142,7 +5602,7 @@
     }
   }
 
-  $('lyricList').addEventListener('change', (e) => {
+  $('lyricList')?.addEventListener('change', (e) => {
     const field = e.target.dataset.field;
     if (!field) return;
     const item = e.target.closest('.lyric-item');
@@ -5170,7 +5630,7 @@
     }
   });
 
-  $('lyricList').addEventListener('click', (e) => {
+  $('lyricList')?.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-action]');
     if (!b) return;
     const item = b.closest('.lyric-item');
@@ -5264,7 +5724,7 @@
   });
 
   // 2026-11-07: Khách hàng muốn kéo trực tiếp trên thanh thời gian của từng câu lời để chỉnh thời điểm Bắt đầu / Kết thúc hoặc tua nghe thử ngay tại đó; xử lý pointerdown trên .seg-track để kéo mượt 2 đầu mốc start/end hoặc tua con chạy phát nhạc.
-  $('lyricList').addEventListener('pointerdown', (e) => {
+  $('lyricList')?.addEventListener('pointerdown', (e) => {
     const track = e.target.closest('[data-role="segTrack"]');
     if (!track) return;
     const item = track.closest('.lyric-item');
@@ -5429,9 +5889,9 @@
   if ($('insertAfterBtn')) {
     $('insertAfterBtn').addEventListener('click', () => insertLyricSegment('after'));
   }
-  $('addLyricBtn').addEventListener('click', () => insertLyricSegment('end'));
+  $('addLyricBtn')?.addEventListener('click', () => insertLyricSegment('end'));
 
-  $('resetDemoBtn').addEventListener('click', () => {
+  $('resetDemoBtn')?.addEventListener('click', () => {
     if (!confirm('Khôi phục 3 đoạn lời mẫu? Các đoạn hiện tại sẽ bị thay thế.')) return;
     data.lyrics = structuredClone(DEFAULT_LYRICS);
     selectedSegId = String(data.lyrics[0].id);
@@ -5441,7 +5901,7 @@
     toast('Đã khôi phục lời mẫu.');
   });
 
-  $('importLrcBtn').addEventListener('click', () => $('lyricsDialog').showModal());
+  $('importLrcBtn')?.addEventListener('click', () => $('lyricsDialog').showModal());
   $('cancelLrcBtn').addEventListener('click', () => $('lyricsDialog').close());
   $('confirmLrcBtn').addEventListener('click', () => {
     const s = $('lrcText').value.trim();
@@ -5533,8 +5993,198 @@
   }
 
   // 2026-11-15: Khách hàng dùng tính năng mở dự án / khôi phục workspace có chứa sticker và GIF hoạt họa (như đoạn nhạc dạo); trước đó loadProjectMedia chỉ nạp nhạc và ảnh nền mà bỏ qua obj.media.stickers khiến animation không hiển thị, nên sửa để tải thêm danh sách sticker/GIF từ project JSON và đồng bộ vào bộ nhớ.
+  async function loadFixedNeonForeground(project) {
+    const request = ++fixedNeonRequest;
+    fixedNeonForeground = null;
+    const config = project.waveEditorial?.portrait ?? project.neonBiker;
+    if (!config?.enabled || !config.src) return;
+    const url = new URL(config.src, location.href);
+    if (url.origin !== location.origin) throw new Error('invalid foreground source');
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve; img.onerror = () => reject(new Error('missing neon foreground'));
+      img.src = url.href;
+    });
+    if (request !== fixedNeonRequest) return;
+    const width = Number(config.width) || 770;
+    fixedNeonForeground = {
+      img, type: 'image', x: Number(config.x) || 800, y: Number(config.y) || 548,
+      baseW: width, baseH: width * img.naturalHeight / img.naturalWidth, scale: 1,
+      beatGlow: config.beatGlow || null
+    };
+  }
+
+  function neonGapState(t) {
+    const config = data.neonInterludes, audio = data.neonSpectrum;
+    if (!config?.enabled || !audio?.segments?.length) return null;
+    const gap = audio.segments.find(s => t >= s.start && t < s.end);
+    if (!gap) return null;
+    const fade = Math.max(.2, Number(config.fade) || .65);
+    const opacity = smooth((t - gap.start) / fade) * smooth((gap.end - t) / fade);
+    if (opacity < .001) return null;
+    const frame = Math.max(0, (t - gap.start) * audio.fps);
+    const index = Math.min(gap.values.length - 1, Math.floor(frame));
+    const a = gap.values[index], b = gap.values[Math.min(index + 1, gap.values.length - 1)];
+    if (!a || !b) return null;
+    const blend = frame - Math.floor(frame);
+    const bands = a.map((v, i) => (v + (b[i] - v) * blend) / 255);
+    return { config, opacity, bands, start: gap.start, end: gap.end };
+  }
+
+  function neonWaveState(t) {
+    const config=data.neonInterludes,audio=data.neonSpectrum;
+    if(!config?.enabled)return null;
+    if(!config.persistWaves||!audio?.allValues?.length)return neonGapState(t);
+    const frame=Math.max(0,t*audio.fps),index=Math.min(audio.allValues.length-1,Math.floor(frame));
+    const a=audio.allValues[index],b=audio.allValues[Math.min(index+1,audio.allValues.length-1)];
+    const blend=frame-Math.floor(frame);
+    return {config,opacity:1,bands:a.map((v,i)=>(v+(b[i]-v)*blend)/255)};
+  }
+
+  function drawNeonGaps(t) {
+    const titleState = neonGapState(t),state = neonWaveState(t);
+    if (!state) return;
+    const { config, opacity, bands } = state;
+    const corners = config.corners || [[0, 0], [W, 0], [0, H], [W, H]];
+    const cornerSize = Math.min(280, Math.max(120, Number(config.cornerSize) || 220));
+    const count = bands.length * 2, step = cornerSize / count;
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    for (const [cx, cy] of corners) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(cx > W / 2 ? -1 : 1, cy > H / 2 ? -1 : 1);
+      for (let i = 0; i < count; i++) {
+        const x = (i + .5) * step;
+        const u = (i + .5) / count;
+        const band = Math.min(bands.length - 1, Math.floor(u * bands.length));
+        const value = clamp(bands[band], 0, 1);
+        const height = Math.max(2, (cornerSize - x) * (.16 + value * .84));
+        const color = 'rgb(255,' + Math.round(190 - u * 110) + ',' + Math.round(120 + u * 65) + ')';
+        ctx.fillStyle = color;
+        ctx.globalAlpha = opacity * (.18 + value * .35);
+        ctx.fillRect(x - step * .46, 0, step * .92, height + 3);
+        ctx.globalAlpha = opacity * (.65 + value * .35);
+        ctx.fillRect(x - step * .23, 0, step * .46, height);
+        ctx.fillStyle = '#ffedcb'; ctx.globalAlpha = opacity * (.3 + value * .5);
+        ctx.fillRect(x - step * .23, height - 2, step * .46, 2);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+    if(!titleState)return;
+    const titleOpacity=titleState.opacity;
+    const label = String(config.title || data.songTitle || '').toLocaleUpperCase('vi-VN');
+    if (!label) return;
+    const family = fontFamily(), requestedSize = Number(config.titleSize) || 124;
+    ctx.save(); ctx.globalAlpha = titleOpacity; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '700 ' + requestedSize + 'px ' + family;
+    const size = requestedSize * Math.min(1, 1430 / Math.max(1, ctx.measureText(label).width));
+    ctx.font = '700 ' + size + 'px ' + family;
+    const y = Number(config.titleY) || 450;
+    ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(12,4,20,.9)';
+    ctx.shadowColor = 'rgba(8,2,18,.9)'; ctx.shadowBlur = 16; ctx.shadowOffsetY = 3;
+    ctx.strokeText(label, W / 2, y);
+    const fill = ctx.createLinearGradient(0, y - size / 2, 0, y + size / 2);
+    fill.addColorStop(0, '#fff4dc'); fill.addColorStop(.5, '#ffd3a8'); fill.addColorStop(1, '#ff7eb8');
+    ctx.fillStyle = fill; ctx.fillText(label, W / 2, y);
+    ctx.shadowBlur = 4; ctx.shadowOffsetY = 1; ctx.font = '600 25px ' + family;
+    ctx.fillStyle = '#ffe4d2'; ctx.globalAlpha = titleOpacity * .86;
+    ctx.fillText(config.subtitle || 'CHA CHA CHA REMIX', W / 2, y + size * .75);
+    ctx.restore();
+  }
+
+  function drawFixedNeonForeground(t) {
+    const st = fixedNeonForeground;
+    const foreground = data.waveEditorial?.portrait ?? data.neonBiker;
+    if (!foreground?.enabled || !st?.img) return;
+    const motion = foreground.motion;
+    const pulse = motion ? SongPulse.level(data, t) : 0;
+    const box = getStickerBox(motion ? {
+      ...st,
+      y: st.y - pulse * (Number(motion.lift) || 0),
+      scale: st.scale * (1 + pulse * (Number(motion.scale) || 0))
+    } : st);
+    ctx.save();
+    drawBeatStickerGlow(st, st.img, box, t);
+    const brightness = Number(foreground.brightness);
+    if (Number.isFinite(brightness)) ctx.filter = 'brightness(' + clamp(brightness, .2, 1) + ')';
+    ctx.drawImage(st.img, box.left, box.top, box.w, box.h);
+    ctx.restore();
+  }
+
+  function clearMotionBackground() {
+    motionBackgroundRequest++;
+    if (!motionBackground) return;
+    const {video, url} = motionBackground;
+    motionBackground = null;
+    video.onseeked = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    URL.revokeObjectURL(url);
+  }
+
+  async function loadMotionBackground(src) {
+    clearMotionBackground();
+    if (!src) return;
+    const request = motionBackgroundRequest;
+    const response = await fetch(src);
+    if (!response.ok) throw new Error('missing motion background');
+    const file = await response.blob();
+    if (request !== motionBackgroundRequest) return;
+    const video = document.createElement('video');
+    video.preload = 'auto';
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    const url = URL.createObjectURL(file.type.startsWith('video/') ? file :
+      file.slice(0, file.size, 'video/mp4'));
+    try {
+      await new Promise((resolve, reject) => {
+        video.addEventListener('loadeddata', resolve, {once: true});
+        video.addEventListener('error', () => reject(new Error('cannot decode motion background')), {once: true});
+        video.src = url;
+      });
+      if (request === motionBackgroundRequest) {
+        motionBackground = {video, url};
+        video.onseeked = () => {
+          if (!playing && motionBackground?.video === video) draw(time());
+        };
+        return;
+      }
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      throw error;
+    }
+    URL.revokeObjectURL(url);
+  }
+
+  function motionBackgroundFrame(t) {
+    const video = motionBackground?.video;
+    if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return null;
+    const desired = Math.max(0, t) % video.duration;
+    const error = Math.abs(video.currentTime - desired);
+    if (playing) {
+      if (!video.seeking && Math.min(error, video.duration - error) > .11) video.currentTime = desired;
+      if (video.paused) video.play().catch(() => {});
+    } else {
+      if (!video.paused) video.pause();
+      if (!video.seeking && error > .025) video.currentTime = desired;
+    }
+    return video.readyState >= 2 ? video : null;
+  }
+
   async function loadProjectMedia(obj) {
+    await loadInstrumentalDancers(obj.instrumentalDancers);
+    await loadFixedNeonForeground(obj);
+    await SpeakerLyrics.loadMedia(obj);
+    if (obj.battlefieldScene?.enabled) await BattlefieldScene.loadMedia(obj);
+    if (obj.instrumentalWaves?.enabled) await HorizonWaves.loadMedia(obj);
+    if (obj.motionTheme === 'road-lyrics') await RoadLyrics.loadMedia(obj);
     if (obj.motionTheme === 'telegram-dust') await TelegramDust.loadMedia(obj);
+    // 2026-11-30: Khách hàng đưa ảnh chân dung ca sĩ tách nền cho bài "Bạc Phận" cần nạp sẵn trước khung đầu tiên để chữ 3D chạy mượt sau/trước ca sĩ không bị trễ hình; gọi AutumnPorch.loadMedia trong loadProjectMedia.
+    if (obj.motionTheme === 'autumn-porch' && window.AutumnPorch?.loadMedia) await AutumnPorch.loadMedia(obj);
     const media = obj.media || {};
     const localAsset = value => {
       if (!value) return null;
@@ -5543,6 +6193,8 @@
     };
     const bgUrl = localAsset(media.background === null ? null : media.background || obj.backgroundUrl);
     const audioUrl = localAsset(media.audio || obj.audioUrl);
+    const videoUrl = localAsset(media.motionBackground);
+    await loadMotionBackground(videoUrl);
     if (media.background === null) {
       imageRequest++;
       if (imageURL) URL.revokeObjectURL(imageURL);
@@ -5553,7 +6205,10 @@
     if (bgUrl) {
       const result = await fetch(bgUrl);
       if (!result.ok) throw new Error('missing background');
-      useImage(await result.blob(), {name: media.backgroundName || obj.backgroundFile || 'Hồ Hoàng Hôn Dưới Ánh Trăng Sao', silent:true});
+      useImage(await result.blob(), {
+        name: media.backgroundName || obj.backgroundFile || 'Hồ Hoàng Hôn Dưới Ánh Trăng Sao',
+        silent: true, keepMotion: Boolean(videoUrl)
+      });
     }
     if (audioUrl) {
       const result = await fetch(audioUrl);
@@ -5629,6 +6284,7 @@
   $('quickSong2Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/den-khi-nao.json', 'Bài 2: Đến Khi Nào'));
   $('quickSong3Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/di-ve-nha.json', 'Bài 3: Đi Về Nhà (Cha Cha Cha)'));
   $('quickSong4Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/50-nam-ve-sau.json', 'Bài 4: 50 Năm Về Sau (Style Thazh × Đông Remix)'));
+  $('quickSong5Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/bac-phan/project.json', 'Bài 5: Bạc Phận (Jack · K-ICM · Hiên Nhà Chiều Thu)'));
   $('quickMedleyBtn')?.addEventListener('click', () => loadQuickExportProject('/exports/lien-khuc-2-bai.json', 'Liên Khúc 2 Bài Nối Tiếp'));
 
   $('loadProjectBtn').addEventListener('click', () => $('projectInput').click());
@@ -5655,6 +6311,7 @@
         fontSize: Number(obj.fontSize) || 76,
         beatEffect: normalizeBeatEffect(obj.beatEffect || obj.rhythmEffect || obj.rhythm || obj.beatTrack),
         lyrics: obj.lyrics.map((p, i) => ({
+          ...p,
           id: p.id || i + Date.now(),
           start: Number(p.start) || 0,
           end: Number(p.end) || 4,
@@ -5667,7 +6324,7 @@
           timingOut: Math.max(0.1, Number(p.timingOut) || fallbackOut)
         }))
       };
-      if (['city-vocal', 'sunset-memory', 'stone-shatter', 'sky-dissolve', 'telegram-dust'].includes(data.motionTheme) && data.font === 'oswald') {
+      if ((data.lyricMode === 'fall-dust' || data.remixDynamics?.enabled || ['city-vocal', 'sunset-memory', 'stone-shatter', 'sky-dissolve', 'telegram-dust', 'staircase-lyrics', 'road-lyrics', 'battlefield-lyrics', 'rising-phrase', 'wave-wind', 'coastal-horizon', 'autumn-porch'].includes(data.motionTheme)) && data.font === 'oswald') {
         await document.fonts.load('700 82px "Studio Oswald"');
       }
       await loadProjectMedia(obj);
@@ -5694,7 +6351,7 @@
     try {
       const target=new URL(requested,location.origin+'/');
       if(target.origin!==location.origin || !target.pathname.startsWith('/exports/') || !target.pathname.endsWith('.json')) throw Error('invalid project path');
-      const response=await fetch(target.href);
+      const response=await fetch(target.href, { cache: 'no-store' });
       if(!response.ok)throw Error('project unavailable');
       await applyProjectObject(await response.json());
       current.searchParams.delete('project');
@@ -5851,7 +6508,7 @@
       const savedLocal = JSON.parse(localStorage.getItem(KEY) || 'null');
       let diskObj = null;
       try {
-        const res = await fetch(`${LOCAL_API_BASE}/api/workspace`);
+        const res = await fetch(`${LOCAL_API_BASE}/api/workspace`, { cache: 'no-store' });
         if (res.ok) {
           const parsed = await res.json();
           if (parsed && Array.isArray(parsed.lyrics) && parsed.lyrics.length > 0) diskObj = parsed;

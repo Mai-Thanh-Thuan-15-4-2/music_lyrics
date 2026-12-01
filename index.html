@@ -90,6 +90,9 @@
               <button class="small-text-btn" id="prevBtn" type="button" title="Về câu trước">⏮</button>
               <button class="play-button" id="playBtn" type="button" aria-label="Phát">▶</button>
               <button class="small-text-btn" id="nextBtn" type="button" title="Đến câu tiếp">⏭</button>
+              <button class="btn btn-small btn-ghost" id="reloadStudioBtn" type="button" title="Tải lại Studio">
+                <span aria-hidden="true">↻</span> Làm mới
+              </button>
             </div>
             <div class="player-meta">
               <div class="music-icon">
@@ -193,6 +196,7 @@
                 <option value="queue">Rơi dọc · nhỏ mờ → to giữa → thu nhỏ</option>
                 <option value="bounce">Nảy nhẹ · đàn hồi</option>
                 <option value="poem">Tan nhẹ · tình ca</option>
+                <option value="fall-dust">Rơi xuống · tan bụi</option>
                 <option value="percussion">Nhấn theo nhịp trống</option>
                 <option value="soft">Mềm · zoom theo nhịp</option>
                 <option value="slide">Trượt ngang · êm</option>
@@ -232,54 +236,28 @@
     </main>
 
     <aside class="right-stack">
-      <section class="section lyrics-section">
-        <div class="lyrics-header">
-          <h2 class="section-title">Đoạn lời <span class="count" id="lyricCount">03 đoạn</span></h2>
-          <button class="btn btn-small" id="splitLyricsBtn" type="button" title="Tách theo dấu câu hoặc xuống dòng; giữ nguyên cụm từ và tự co chữ vừa một dòng">Tách câu 1 dòng</button>
-          <button class="btn btn-small" id="importLrcBtn" type="button">Nhập LRC</button>
+      <section class="section section-pad mobile-preview-section" aria-labelledby="mobilePreviewTitle">
+        <div class="section-header">
+          <h2 class="section-title" id="mobilePreviewTitle">Màn hình mobile</h2>
+          <span class="tag">9:16</span>
         </div>
-
-        <div class="lyrics-scrubber-bar">
-          <div class="scrubber-top">
-            <div class="scrubber-btns">
-              <button type="button" class="mini-scrubber-btn" id="sideRewBtn" title="Lùi 2 giây để nghe lại">↺ -2s</button>
-              <button type="button" class="mini-scrubber-play" id="sidePlayBtn" title="Phát / Tạm dừng nhạc">▶ Phát</button>
-              <button type="button" class="mini-scrubber-btn" id="sideFwdBtn" title="Tiến 2 giây">+2s ↻</button>
-            </div>
-            <div class="scrubber-time">
-              <b id="sideCurrentTime">00:00.00</b> / <span id="sideDuration">00:20.00</span>
-            </div>
-          </div>
-          <div class="scrubber-track-wrap">
-            <div class="scrubber-segments" id="scrubberSegments" aria-hidden="true"></div>
-            <input
-              type="range"
-              class="side-seek"
-              id="sideSeek"
-              min="0"
-              max="20"
-              value="0"
-              step="0.01"
-              aria-label="Thanh tua nhanh để chép lời"
-            />
+        <div class="mobile-device">
+          <div class="mobile-screen">
+            <span class="mobile-camera" aria-hidden="true"></span>
+            <canvas id="mobileScene" width="640" height="360" aria-label="Video xem trước trên điện thoại, giữ trọn khung hình"></canvas>
+            <span class="mobile-home" aria-hidden="true"></span>
           </div>
         </div>
-
-        <div class="lyric-pagination-bar">
-          <div class="lyric-pages" id="lyricPagination" role="tablist" aria-label="Phân trang đoạn lời"></div>
-          <div class="page-insert-group" role="group" aria-label="Chèn đoạn lời">
-            <button class="page-add-btn" id="insertBeforeBtn" type="button" title="Chèn câu mới vào TRƯỚC câu đang chọn (đẩy các câu sau lên)">+ Trước</button>
-            <button class="page-add-btn" id="insertAfterBtn" type="button" title="Chèn câu mới vào SAU câu đang chọn (chèn vào giữa)">+ Sau</button>
-            <button class="page-add-btn" id="addLyricBtn" type="button" title="Thêm câu mới vào cuối danh sách">+ Cuối</button>
+        <div class="mobile-transport">
+          <button class="btn" id="mobilePlayBtn" type="button" aria-label="Phát">▶ Phát</button>
+          <div class="time-line mobile-time">
+            <b id="mobileCurrentTime">00:00.00</b>
+            <span aria-hidden="true">/</span>
+            <span id="mobileDuration">00:20.00</span>
           </div>
         </div>
-
-        <div class="lyrics-list" id="lyricList"></div>
-
-        <div class="lyrics-bottom">
-          <span class="helper">LRC / Timeline</span>
-          <button class="text-link" id="resetDemoBtn" type="button">Đặt lại mẫu</button>
-        </div>
+        <input class="seek" type="range" id="mobileSeek" min="0" max="20" value="0" step="0.01" aria-label="Tua thời gian trên màn hình mobile" />
+        <p class="helper mobile-preview-note">Đồng bộ với khung xem trước · Giữ trọn hình và lời.</p>
       </section>
 
       <section class="section section-pad">
@@ -391,6 +369,9 @@
       <button class="btn btn-ghost song-list-btn" id="quickSong4Btn" type="button" title="Mở Bài 4: 50 Năm Về Sau - Thiện ND">
         ⏳ Bài 4: 50 Năm Về Sau (Thiện ND · Style Thazh × Đông Remix)
       </button>
+      <button class="btn btn-ghost song-list-btn" id="quickSong5Btn" type="button" title="Mở Bài 5: Bạc Phận - Jack · K-ICM">
+        🌸 Bài 5: Bạc Phận (Jack · K-ICM · Hiên Nhà Chiều Thu)
+      </button>
       <button class="btn btn-ghost song-list-btn" id="quickMedleyBtn" type="button" title="Mở Liên Khúc 2 Bài Nối Tiếp">
         🎧 Liên Khúc 2 Bài (Sao Mình Chưa Nắm Tay Nhau × Đến Khi Nào)
       </button>
@@ -442,12 +423,29 @@
 <script src="vinyl-sleeve.js"></script>
 <script src="city-vocal.js"></script>
 <script src="sky-lyrics.js"></script>
+<script src="song-wave-wind.js"></script>
 <script src="telegram-dust.js"></script>
+<script src="speaker-lyrics.js"></script>
 <script src="ufo-lyrics.js"></script>
+<script src="split-fall-lyrics.js"></script>
+<script src="horizon-waves.js?v=3"></script>
+<script src="lyric-fireworks.js"></script>
+<script src="lyric-confetti.js"></script>
+<script src="rising-phrase.js"></script>
+<script src="lyric-arc.js"></script>
+<script src="lyric-scroll.js"></script>
+<script src="lyric-wheel.js"></script>
+<script src="falling-lyrics.js"></script>
+<script src="battlefield-scene.js"></script>
+<script src="staircase-lyrics.js"></script>
+<script src="road-lyrics.js"></script>
 <script src="song-pulse.js"></script>
 <script src="dance-ensemble.js"></script>
 <script src="stone-shatter.js"></script>
 <script src="sunset-memory.js?v=10"></script>
+<script src="coastal-horizon.js"></script>
+<script src="autumn-porch.js?v=outro-listening-4"></script>
+<script src="remix-dynamics.js"></script>
 <script src="script.js"></script>
 </body>
 </html>
