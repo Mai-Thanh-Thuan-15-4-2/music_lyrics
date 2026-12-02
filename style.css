@@ -663,78 +663,6 @@ select:focus-visible {
   }
 }
 
-/* YouTube Quick Import Box */
-.yt-import-box {
-  background: linear-gradient(145deg, rgba(24, 22, 54, 0.85), rgba(14, 18, 38, 0.9));
-  border: 1px solid rgba(167, 139, 250, 0.26);
-  border-radius: 13px;
-  padding: 13px;
-  margin-bottom: 13px;
-}
-
-.yt-label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #e2e8f0;
-  margin-bottom: 9px;
-}
-
-.yt-input-row {
-  display: flex;
-  gap: 9px;
-}
-
-.yt-input {
-  flex: 1;
-}
-
-.yt-preview-card {
-  margin-top: 11px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: rgba(9, 12, 28, 0.78);
-  border: 1px solid rgba(56, 189, 248, 0.25);
-  display: flex;
-  align-items: center;
-  gap: 11px;
-}
-
-.yt-preview-card.hidden {
-  display: none;
-}
-
-.yt-thumb {
-  width: 68px;
-  height: 38px;
-  object-fit: cover;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  flex-shrink: 0;
-}
-
-.yt-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.yt-track-title {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #f8fafc;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.yt-track-sub {
-  font-size: 10px;
-  color: #94a3b8;
-  margin-top: 2px;
-}
-
 /* File Upload Cards */
 .media-grid {
   display: grid;
@@ -776,23 +704,6 @@ select:focus-visible {
 }
 .waveform { display: block; width: 100%; height: 42px; margin-top: 6px; border-radius: 7px; opacity: .9; pointer-events: none; }
 
-.library-dialog {
-  width: min(760px, 92vw);
-  max-height: 80vh;
-  border: 1px solid rgba(148, 163, 255, 0.28);
-  border-radius: 16px;
-  background: #0b1024;
-  color: #f8fafc;
-  padding: 0;
-}
-
-.library-dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
-.library-panel { padding: 18px; }
-.library-list { display: grid; gap: 8px; max-height: 55vh; overflow: auto; margin: 14px 0; }
-.library-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid rgba(148, 163, 255, 0.16); border-radius: 9px; }
-.library-row span { flex: 1; overflow-wrap: anywhere; }
-.library-row a { color: #7dd3fc; }
-.library-actions { display: flex; justify-content: flex-end; }
 .debug-log-text { max-height: 55vh; overflow: auto; white-space: pre-wrap; background: #050816; border: 1px solid rgba(148, 163, 255, 0.18); border-radius: 8px; padding: 12px; color: #cbd5e1; font: 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
 
 .media-icon {
@@ -1981,10 +1892,6 @@ select:focus-visible {
     display: none;
   }
 
-  .yt-input-row {
-    flex-direction: column;
-  }
-
   .weather-grid {
     grid-template-columns: repeat(3, 1fr);
   }
@@ -2032,38 +1939,56 @@ select:focus-visible {
 #beatBpm { color:#f2a6d5; font-size:11px; }
 .intro-toggle { margin-top:12px; font-size:12px; }
 
-.bottom-song-list { margin-top: 20px; }
-.song-list-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-.song-list-btn {
-  min-width: 0;
-  width: 100%;
-  justify-content: flex-start;
-  text-align: left;
-  white-space: normal;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.4;
-  padding: 12px 16px;
-  font-size: 12.5px;
-  border-color: rgba(148, 163, 255, 0.24);
-  background: rgba(16, 21, 44, 0.82);
-}
 @media (max-width: 820px) {
-  .song-list-grid {
-    grid-template-columns: 1fr;
-  }
 }
-.song-list-btn:hover {
-  border-color: var(--accent2);
-  background: rgba(30, 41, 82, 0.92);
+
+.input-panel {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 13px;
 }
-.song-list-btn.active {
-  border-color: #fb923c;
-  background: linear-gradient(135deg, rgba(251, 146, 60, 0.2), rgba(56, 189, 248, 0.16));
-  color: #ffffff;
-  box-shadow: 0 0 18px rgba(251, 146, 60, 0.24);
+
+.input-summary {
+  margin: 0;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: rgba(9, 12, 28, 0.78);
+  border: 1px solid rgba(167, 139, 250, 0.26);
+  color: #e2e8f0;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.debug-dialog {
+  width: min(760px, 92vw);
+  max-height: 80vh;
+  border: 1px solid rgba(148, 163, 255, 0.28);
+  border-radius: 16px;
+  background: #0b1024;
+  color: #f8fafc;
+  padding: 0;
+}
+
+.debug-dialog::backdrop { background: rgba(2, 6, 23, 0.72); }
+.debug-panel { padding: 18px; }
+.debug-actions { display: flex; justify-content: flex-end; }
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: rgba(5, 6, 15, 0.82);
+  border: 3px dashed #38bdf8;
+  color: #e0f2fe;
+  font-size: 22px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.drop-overlay.hidden {
+  display: none;
 }

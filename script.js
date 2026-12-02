@@ -138,10 +138,6 @@
     pcmSource = null,
     pcmOffset = 0,
     pcmStartWall = 0;
-  let ytPlayer = null,
-    ytReady = false,
-    ytDuration = 0,
-    currentYtId = null;
   let playing = false,
     demoTime = 1.15,
     lastStamp = 0,
@@ -326,7 +322,7 @@
   function travelHistory(redo) {
     commitHistory();
     const source = redo ? redoStack : undoStack;
-    if (!source.length || recording()) return;
+    if (!source.length || capturing()) return;
     (redo ? undoStack : redoStack).push(historyCurrent);
     const state = source.pop(); historyApplying = true;
     pause(); data = structuredClone(state.data); stickers = state.stickers.map(st => ({...st}));
@@ -352,7 +348,6 @@
         ...data,
         _selectedSegId: selectedSegId,
         _selectedStickerId: selectedStickerId,
-        _ytUrl: $('ytUrlInput') ? $('ytUrlInput').value : '',
         _updatedAt: Date.now()
       };
       const jsonStr = JSON.stringify(payload);
@@ -416,7 +411,6 @@
   const totalTime = () => {
     if (pcmReady && pcmBuffer && pcmBuffer.duration > 0) return pcmBuffer.duration;
     if (audioReady && isFinite(audio.duration) && audio.duration > 0) return audio.duration;
-    if (ytReady && ytDuration > 0) return ytDuration;
     return Math.max(20, ...data.lyrics.map((x) => x.end + 2));
   };
 
@@ -427,9 +421,6 @@
       return clamp(cur, 0, pcmBuffer.duration);
     }
     if (audioReady) return audio.currentTime;
-    if (ytReady && ytPlayer && typeof ytPlayer.getCurrentTime === 'function') {
-      return Number(ytPlayer.getCurrentTime()) || 0;
-    }
     return demoTime;
   };
 
@@ -442,8 +433,6 @@
       }
     } else if (audioReady) {
       audio.currentTime = v;
-    } else if (ytReady && ytPlayer && typeof ytPlayer.seekTo === 'function') {
-      ytPlayer.seekTo(v, true);
     } else {
       demoTime = v;
     }
@@ -476,14 +465,6 @@
     document
       .querySelectorAll('.weather')
       .forEach((el) => el.classList.toggle('selected', el.dataset.weather === data.weather));
-    const srcVid = String(data.beatEffect?.sourceVideoId || data.youtubeId || '');
-    $('quickSong1Btn')?.classList.toggle('active', srcVid === '0zJkOay1Ly8');
-    $('quickSong2Btn')?.classList.toggle('active', srcVid === 'EnnNI-RlM40');
-    $('quickSong3Btn')?.classList.toggle('active', srcVid === 'n5D2aYJvis8');
-    $('quickSong4Btn')?.classList.toggle('active', srcVid === '_ItBpdim1b4');
-    // 2026-11-30: Khách hàng yêu cầu mở nhanh bài "Bạc Phận" (SVabK4a2w-Y) ngay trong giao diện danh sách nhạc; giữ trạng thái active độc lập để không xung đột các bài có sẵn.
-    $('quickSong5Btn')?.classList.toggle('active', srcVid === 'SVabK4a2w-Y');
-    $('quickMedleyBtn')?.classList.toggle('active', srcVid.includes('0zJkOay1Ly8_EnnNI-RlM40'));
     clearAllTextArtworks();
     buildList();
     draw(time());
@@ -736,7 +717,7 @@
   }
 
   async function play() {
-    if (recording()) return;
+    if (capturing()) return;
     if (time() >= totalTime() - 0.05) setTime(0);
     if (pcmReady && pcmBuffer) {
       startPcmSourceAt(pcmOffset);
@@ -748,9 +729,6 @@
       } catch (e) {
         toast('Trình duyệt không thể phát tệp nhạc này.');
       }
-    } else if (ytReady && ytPlayer && typeof ytPlayer.playVideo === 'function') {
-      ytPlayer.playVideo();
-      playing = true;
     } else {
       playing = true;
     }
@@ -765,11 +743,6 @@
       stopPcmSource();
     }
     if (audioReady) audio.pause();
-    if (ytReady && ytPlayer && typeof ytPlayer.pauseVideo === 'function') {
-      try {
-        ytPlayer.pauseVideo();
-      } catch (e) {}
-    }
     playing = false;
     motionBackground?.video.pause();
     previewSegId = null;
@@ -785,24 +758,11 @@
     return exportRecorder && exportRecorder.state === 'recording';
   }
 
-  function cleanupYtPlayer() {
-    ytReady = false;
-    ytDuration = 0;
-    if (ytPlayer && typeof ytPlayer.stopVideo === 'function') {
-      try {
-        ytPlayer.stopVideo();
-      } catch (e) {}
-    }
-    if (ytPlayer && typeof ytPlayer.destroy === 'function') {
-      try { ytPlayer.destroy(); } catch (e) {}
-    }
-    ytPlayer = null;
-    const mount = $('ytHiddenMount');
-    if (mount) mount.innerHTML = '';
-  }
+  // True while any export (real-time recording or offline render) owns the canvas.
+  const capturing = () => Boolean(recording() || offlineExport);
+
 
   async function loadAudioBlob(blobOrFile, displayTitle, subLabel, opts = {}) {
-    cleanupYtPlayer();
     pause();
     stopPcmSource();
     pcmReady = false;
@@ -822,9 +782,7 @@
       idbSet('active_audio', {
         blob: blobOrFile,
         displayTitle,
-        subLabel: subLabel || 'Đã đồng bộ với timeline',
-        ytId: currentYtId,
-        ytUrl: $('ytUrlInput') ? $('ytUrlInput').value : ''
+        subLabel: subLabel || 'Đã đồng bộ với timeline'
       });
     }
 
@@ -875,10 +833,10 @@
     const removeButton = $('removeAudioBtn');
     const hint = $('audioPathHint');
     if (button) button.disabled = !loadedAudioPath;
-    if (removeButton) removeButton.disabled = !activeAudioBlob && !audioURL && !ytReady;
+    if (removeButton) removeButton.disabled = !activeAudioBlob && !audioURL;
     if (hint) hint.textContent = loadedAudioPath
       ? loadedAudioPath
-      : 'File từ YouTube không có đường dẫn local';
+      : 'Nạp file nhạc để lấy đường dẫn';
   }
 
   async function copyLoadedAudioPath() {
@@ -896,7 +854,6 @@
 
   function useAudio(file) {
     if (!file) return;
-    currentYtId = null;
     setLoadedAudioPath(file);
     loadAudioBlob(file, file.name, 'File âm thanh từ máy tính');
     toast('Đã nạp bài hát vào bộ nhớ đệm RAM (Phát thử 0ms).');
@@ -907,7 +864,6 @@
     audioGeneration += 1;
     pause();
     stopPcmSource();
-    cleanupYtPlayer();
     activeAudioBlob = null;
     audioReady = false;
     pcmReady = false;
@@ -918,13 +874,11 @@
     audio.load();
     const waveform = $('waveform');
     if (waveform) waveform.getContext('2d').clearRect(0, 0, waveform.width, waveform.height);
-    currentYtId = null;
-    if ($('ytUrlInput')) $('ytUrlInput').value = '';
     await idbSet('active_audio', null);
     setLoadedAudioPath(null);
     $('audioName').textContent = 'MP3, WAV, M4A';
     $('musicTitle').textContent = 'Chưa có bài hát';
-    $('musicSub').textContent = 'Nạp file nhạc hoặc YouTube Audio';
+    $('musicSub').textContent = 'Đặt file nhạc vào thư mục input';
     persist();
     toast('Đã gỡ bài hát hiện tại.');
     debugLog('audio:remove:done');
@@ -944,91 +898,8 @@
     toast('Đã tạo dự án mới.');
   }
 
-  async function exportAgentPackage() {
-    const button = $('agentPackageBtn');
-    const originalText = button?.textContent || 'Gói agent';
-    if (button) { button.disabled = true; button.textContent = 'Đang tạo...'; }
-    toast('Đang chuẩn bị gói agent...');
-    const packageYtId = currentYtId || extractYoutubeId($('ytUrlInput')?.value || '');
-    debugLog('agent-package:start', { hasRamAudio: Boolean(activeAudioBlob), ytId: packageYtId });
-    try {
-      const cached = activeAudioBlob ? null : await idbGet('active_audio');
-      let audioBlob = activeAudioBlob || cached?.blob;
-      if (!audioBlob && packageYtId) {
-        debugLog('agent-package:fetch-youtube', { ytId: packageYtId });
-        const audioResponse = await fetch(`${LOCAL_API_BASE}/api/youtube?url=${encodeURIComponent(packageYtId)}`);
-        debugLog('agent-package:youtube-response', { status: audioResponse.status });
-        if (audioResponse.ok) audioBlob = await audioResponse.blob();
-      }
-      if (!audioBlob) throw new Error('no audio');
-      debugLog('agent-package:audio-ready', { bytes: audioBlob.size, type: audioBlob.type });
-      const displayName = cached?.displayTitle || $('audioName')?.textContent || 'audio.m4a';
-      const audioName = /\.[a-z0-9]+$/i.test(displayName) ? displayName : 'audio.m4a';
-      const songTitle = ($('musicTitle')?.textContent || displayName || 'song').replace(/\.[^.]+$/, '').trim();
-      const prompt = `Process the FULL attached audio from 00:00 to the exact end. Do not analyze only a sample, preview, chorus, or one segment. Read project.json completely and preserve every existing project field. Use the existing lyrics timing as an anchor and change a timing only when the audio clearly proves it is wrong. Re-align the entire lyrics array against the complete audio: update lyrics[].start and lyrics[].end for every line, and correct lyrics[].text only when clearly audible. Detect the real vocal onset for every line. Instrumental music must remain empty: never place a lyric during an instrumental intro, instrumental break, beat-only gap, or outro. The first lyric must begin only when the first vocal syllable is actually audible; do not move it to 00:00. Keep every original silent/instrumental gap between lines. Never force lyrics to cover the whole duration, never invent words, never shift a line earlier just to fill a gap, and never create extra lyric segments. Keep all song sections, repeated verses, chorus lines, intro, outro, and the complete duration. Do not return a partial JSON or a one-line example. Preserve beatEffect, textOverlays, version, songTitle, and every non-lyrics field. Save the complete result as project-corrected.json in UTF-8. Verify the output parses with json.loads(), contains the same complete lyrics array, and keeps the complete beatEffect.beats array. The song title is: ${songTitle}`;
-      const projectJson = JSON.stringify({ ...data, version: data.version || 3, songTitle }, null, 2);
-      const audioBase64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-        reader.onerror = reject;
-        reader.readAsDataURL(audioBlob);
-      });
-      try {
-        const folderResponse = await fetch(`${LOCAL_API_BASE}/api/agent-folder`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ projectJson, prompt, audioName, audioBase64 })
-        });
-        if (folderResponse.ok) {
-          const folderResult = await folderResponse.json();
-          debugLog('agent-package:folder-created', folderResult);
-          toast(`Đã tạo folder agent: ${folderResult.folder}`);
-          return;
-        }
-      } catch (folderError) {
-        debugLog('agent-package:folder-error', { message: folderError.message });
-      }
-      const projectBlob = new Blob([projectJson], { type: 'application/json' });
-      const downloadSeparate = () => {
-        download(projectBlob, 'project.json');
-        setTimeout(() => download(new Blob([prompt], { type: 'text/plain' }), 'PROMPT.txt'), 250);
-        setTimeout(() => download(audioBlob, audioName), 500);
-        debugLog('agent-package:separate-downloads', { audioBytes: audioBlob.size });
-        toast('Đã tải riêng project.json, PROMPT.txt và audio.');
-      };
-      downloadSeparate();
-    } catch (err) {
-      console.error('Agent package error', err);
-      debugLog('agent-package:error', { message: err.message });
-      toast(err.message === 'no audio' ? 'Hãy nạp file âm thanh trước.' : 'Không tạo được gói agent. Hãy khởi động lại app.');
-    } finally {
-      if (button) { button.disabled = false; button.textContent = originalText; }
-    }
-  }
 
-  async function refreshLibrary() {
-    const list = $('libraryList');
-    if (!list) return;
-    list.textContent = 'Đang tải...';
-    try {
-      const files = await fetch('/api/library').then((r) => r.json());
-      list.innerHTML = files.length ? files.map((file) => `<label class="library-row"><input type="checkbox" data-library-name="${escapeHtml(file.name)}" /><span>${escapeHtml(file.name)}</span><a href="${file.url}" target="_blank" rel="noreferrer">Mở</a>${file.name.toLowerCase().endsWith('.json') ? `<button type="button" class="btn btn-small" data-library-open="${escapeHtml(file.url)}">Nạp</button>` : ''}</label>`).join('') : '<small>Chưa có phiên bản trong exports.</small>';
-      list.querySelectorAll('[data-library-open]').forEach((button) => button.addEventListener('click', async () => {
-        const obj = await fetch(button.dataset.libraryOpen).then((r) => r.json());
-        const file = new File([JSON.stringify(obj)], button.dataset.libraryOpen.split('/').pop(), { type: 'application/json' });
-        const transfer = new DataTransfer(); transfer.items.add(file); $('projectInput').files = transfer.files; $('projectInput').dispatchEvent(new Event('change', { bubbles: true }));
-        $('libraryDialog')?.close();
-      }));
-    } catch (e) { list.textContent = 'Không tải được thư viện phiên bản.'; }
-  }
 
-  async function cleanupLibrary() {
-    const names = [...document.querySelectorAll('[data-library-name]:checked')].map((x) => x.dataset.libraryName);
-    if (!names.length) return toast('Chọn mục cần dọn trước.');
-    if (!window.confirm(`Xóa ${names.length} mục đã chọn khỏi thư mục exports?`)) return;
-    await fetch('/api/library/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ names }) });
-    await refreshLibrary();
-    toast('Đã dọn các mục được chọn.');
-  }
 
   function useImage(file, opts = {}) {
     if (!file) return;
@@ -1063,229 +934,156 @@
     img.src = url;
   }
 
-  // --- YouTube Link Quick Audio Import ---
-  function extractYoutubeId(input) {
-    const s = String(input || '').trim();
-    if (/^[a-zA-Z0-9_-]{11}$/.test(s)) return s;
-    try {
-      const u = new URL(s);
-      if (u.hostname.includes('youtu.be')) {
-        const id = u.pathname.split('/').filter(Boolean)[0];
-        if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
-      }
-      if (u.searchParams.has('v')) {
-        const id = u.searchParams.get('v');
-        if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
-      }
-      const parts = u.pathname.split('/').filter(Boolean);
-      const idx = parts.findIndex((p) => ['shorts', 'embed', 'live', 'v'].includes(p));
-      if (idx >= 0 && parts[idx + 1] && /^[a-zA-Z0-9_-]{11}$/.test(parts[idx + 1])) {
-        return parts[idx + 1];
-      }
-    } catch (e) {}
-    const m = s.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([a-zA-Z0-9_-]{11})/);
-    return m ? m[1] : null;
+  // --- Input folder pipeline: many mp3 + many images + one LRC become one timeline ---
+  const SLIDE_FADE_SECONDS = 1.5;
+  const WAV_HEADER_BYTES = 44;
+  const WAV_BITS_PER_SAMPLE = 16;
+  const WAV_CHANNELS = 2;
+  let slides = [];
+
+  async function fetchInputManifest() {
+    const response = await fetch(`${LOCAL_API_BASE}/api/input`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Không đọc được thư mục input (HTTP ${response.status})`);
+    return response.json();
   }
 
-  function loadYoutubeIframeFallback(videoId, title, author) {
-    return new Promise((resolve, reject) => {
-      const initPlayer = () => {
-        if (ytPlayer && typeof ytPlayer.destroy === 'function') {
-          try {
-            ytPlayer.destroy();
-          } catch (e) {}
-        }
-        const mount = $('ytHiddenMount');
-        mount.innerHTML = '<div id="ytInnerPlayer"></div>';
-        ytPlayer = new window.YT.Player('ytInnerPlayer', {
-          height: '1',
-          width: '1',
-          videoId,
-          playerVars: {
-            autoplay: 0,
-            controls: 0,
-            disablekb: 1,
-            rel: 0,
-            origin: location.origin !== 'null' ? location.origin : undefined
-          },
-          events: {
-            onReady: (ev) => {
-              audioReady = false;
-              ytReady = true;
-              ytDuration = Number(ev.target.getDuration()) || 210;
-              $('audioName').textContent = `YouTube: ${title}`;
-              $('musicTitle').textContent = title;
-              $('musicSub').textContent = `${author} · Phát trực tiếp từ YouTube`;
-              setTime(0);
-              updateTransport(0);
-              resolve();
-            },
-            onStateChange: (ev) => {
-              if (ev.data === window.YT.PlayerState.PLAYING) {
-                playing = true;
-                ytDuration = Number(ytPlayer.getDuration()) || ytDuration;
-                setPlayingUI();
-              } else if (
-                ev.data === window.YT.PlayerState.PAUSED ||
-                ev.data === window.YT.PlayerState.ENDED
-              ) {
-                playing = false;
-                setPlayingUI();
-              }
-            },
-            onError: () => reject(new Error('YouTube embed blocked'))
-          }
-        });
-      };
-
-      if (window.YT && window.YT.Player) {
-        initPlayer();
-      } else {
-        window.onYouTubeIframeAPIReady = initPlayer;
-        if (!document.getElementById('ytIframeApiScript')) {
-          const s = document.createElement('script');
-          s.id = 'ytIframeApiScript';
-          s.src = 'https://www.youtube.com/iframe_api';
-          s.onerror = () => reject(new Error('Failed to load YouTube API'));
-          document.head.appendChild(s);
-        }
-      }
-    });
+  async function fetchInputBlob(entry) {
+    const response = await fetch(`${LOCAL_API_BASE}${entry.url}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Không tải được ${entry.name} (HTTP ${response.status})`);
+    return response.blob();
   }
 
-  // 2026-11-07: Khách hàng muốn dán link YouTube để lấy âm thanh nhanh và có cache local không bị lag khi bấm Phát thử; kiểm tra cache IndexedDB (yt_blob_<videoId>) trước tiên để nạp tức thì, nếu chưa có mới tải qua server local rồi lưu vào IndexedDB + giải mã AudioBuffer RAM.
-  async function importYoutubeAudio(rawUrl) {
-    const videoId = extractYoutubeId(rawUrl);
-    if (!videoId) {
-      toast('Link YouTube không hợp lệ. Hãy dán link dạng youtube.com/watch?v=... hoặc youtu.be/...');
-      return;
+  // Decodes each file in order and appends it to one stereo buffer at the context sample rate.
+  async function concatenateAudioBuffers(blobs) {
+    const audioCtx = ensureAudioContextSync();
+    const decoded = [];
+    for (const blob of blobs) decoded.push(await audioCtx.decodeAudioData(await blob.arrayBuffer()));
+    const totalLength = decoded.reduce((sum, buffer) => sum + buffer.length, 0);
+    const channels = Array.from({ length: WAV_CHANNELS }, () => new Float32Array(totalLength));
+    let offset = 0;
+    for (const buffer of decoded) {
+      for (let channel = 0; channel < WAV_CHANNELS; channel++) {
+        // Mono sources are duplicated into both channels
+        channels[channel].set(buffer.getChannelData(Math.min(channel, buffer.numberOfChannels - 1)), offset);
+      }
+      offset += buffer.length;
     }
-    debugLog('youtube:start', { videoId });
+    return { channels, sampleRate: audioCtx.sampleRate };
+  }
 
-    currentYtId = videoId;
-    activeAudioBlob = null;
-    pause();
-    stopPcmSource();
-    audioReady = false;
-    pcmReady = false;
-    pcmBuffer = null;
-    if (audioURL) URL.revokeObjectURL(audioURL);
-    audioURL = null;
-    audio.removeAttribute('src');
-    audio.load();
-    setLoadedAudioPath(null);
-    persist();
-    const btn = $('ytImportBtn');
-    const btnText = $('ytBtnText');
-    btn.disabled = true;
-    btnText.textContent = 'Đang nạp...';
+  function encodeWav({ channels, sampleRate }) {
+    const frameCount = channels[0].length;
+    const bytesPerFrame = WAV_CHANNELS * (WAV_BITS_PER_SAMPLE / 8);
+    const dataBytes = frameCount * bytesPerFrame;
+    const view = new DataView(new ArrayBuffer(WAV_HEADER_BYTES + dataBytes));
+    const writeText = (position, text) => [...text].forEach((ch, i) => view.setUint8(position + i, ch.charCodeAt(0)));
+    writeText(0, 'RIFF');
+    view.setUint32(4, 36 + dataBytes, true);
+    writeText(8, 'WAVE');
+    writeText(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, WAV_CHANNELS, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * bytesPerFrame, true);
+    view.setUint16(32, bytesPerFrame, true);
+    view.setUint16(34, WAV_BITS_PER_SAMPLE, true);
+    writeText(36, 'data');
+    view.setUint32(40, dataBytes, true);
+    let position = WAV_HEADER_BYTES;
+    for (let frame = 0; frame < frameCount; frame++) {
+      for (let channel = 0; channel < WAV_CHANNELS; channel++) {
+        const sample = Math.max(-1, Math.min(1, channels[channel][frame]));
+        view.setInt16(position, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+        position += 2;
+      }
+    }
+    return new Blob([view], { type: 'audio/wav' });
+  }
 
-    let metaTitle = `YouTube (${videoId})`;
-    let metaAuthor = 'YouTube Music';
+  // Pre-scales every image to the export size so slide changes cost one drawImage per frame.
+  async function loadSlides(entries) {
+    const scaled = [];
+    for (const entry of entries) {
+      const bitmap = await createImageBitmap(await fetchInputBlob(entry));
+      const canvas = document.createElement('canvas');
+      canvas.width = EXPORT_W;
+      canvas.height = EXPORT_H;
+      const scale = Math.max(EXPORT_W / bitmap.width, EXPORT_H / bitmap.height);
+      const width = bitmap.width * scale;
+      const height = bitmap.height * scale;
+      canvas.getContext('2d').drawImage(bitmap, (EXPORT_W - width) / 2, (EXPORT_H - height) / 2, width, height);
+      bitmap.close();
+      scaled.push(canvas);
+    }
+    return scaled;
+  }
 
-    const previewCard = $('ytPreviewCard');
-    const thumbImg = $('ytThumbImg');
-    thumbImg.src = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-    $('ytTrackTitle').textContent = 'Đang kiểm tra bộ nhớ đệm...';
-    $('ytTrackAuthor').textContent = `ID: ${videoId}`;
-    previewCard.classList.remove('hidden');
+  // Images share the total duration evenly; each one cross-fades into the next near its end.
+  function slideLayers(t) {
+    const count = slides.length;
+    if (!count) return null;
+    if (count === 1) return [{ source: slides[0], alpha: 1 }];
+    const slideLength = Math.max(0.01, totalTime()) / count;
+    const index = clamp(Math.floor(t / slideLength), 0, count - 1);
+    const remaining = (index + 1) * slideLength - t;
+    const fade = Math.min(SLIDE_FADE_SECONDS, slideLength / 2);
+    const layers = [{ source: slides[index], alpha: 1 }];
+    if (index < count - 1 && remaining < fade) {
+      layers.push({ source: slides[index + 1], alpha: smooth(1 - remaining / fade) });
+    }
+    return layers;
+  }
 
+  function describeInput(manifest) {
+    const el = $('inputSummary');
+    if (!el) return;
+    const lines = [
+      `Nhạc: ${manifest.audio.length} file${manifest.audio.length ? ' (' + manifest.audio.map((f) => f.name).join(', ') + ')' : ''}`,
+      `Ảnh: ${manifest.images.length} file`,
+      `Lời: ${manifest.lyrics.length ? manifest.lyrics[0].name : 'chưa có file .lrc'}`
+    ];
+    if (manifest.lyrics.length > 1) lines.push('Có nhiều file .lrc, chỉ dùng file đầu tiên theo thứ tự tên.');
+    el.textContent = lines.join('\n');
+  }
+
+  // Loads everything found in input/. Missing kinds are skipped so partial input still works.
+  async function loadInputFolder() {
+    let manifest;
     try {
-      // 1. Check browser IndexedDB local cache first
-      const cachedYt = await idbGet(`yt_blob_${videoId}`);
-      if (cachedYt && cachedYt.blob) {
-        debugLog('youtube:cache-hit', { videoId, bytes: cachedYt.blob.size });
-        metaTitle = cachedYt.title || metaTitle;
-        metaAuthor = cachedYt.author || metaAuthor;
-        $('ytTrackTitle').textContent = metaTitle;
-        $('ytTrackAuthor').textContent = `${metaAuthor} · Đã nạp từ Cache Local`;
-        await loadAudioBlob(cachedYt.blob, `${metaTitle}.m4a`, `YouTube · ${metaAuthor}`);
-        toast(`Đã nạp tức thì từ Cache Local: ${metaTitle}`);
-        return;
-      }
-
-      // 2. Fetch oEmbed metadata in parallel if not cached
-      fetch(`https://noembed.com/embed?url=https://www.youtube.com/watch?v=${videoId}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((oembed) => {
-          if (oembed && oembed.title) {
-            metaTitle = oembed.title;
-            metaAuthor = oembed.author_name || metaAuthor;
-            $('ytTrackTitle').textContent = metaTitle;
-            $('ytTrackAuthor').textContent = metaAuthor;
-          }
-        })
-        .catch(() => {});
-
-      // 3. Fetch real audio stream from local bridge server (which also caches in .studio_cache)
-      const apiEndpoint = `${LOCAL_API_BASE}/api/youtube?url=${encodeURIComponent(videoId)}`;
-      const res = await fetch(apiEndpoint);
-      debugLog('youtube:server-response', { videoId, status: res.status });
-      if (!res.ok) {
-        throw new Error(`Server returned ${res.status}`);
-      }
-
-      const headerTitle = res.headers.get('X-Video-Title');
-      const headerAuthor = res.headers.get('X-Video-Author');
-      if (headerTitle) metaTitle = decodeURIComponent(headerTitle);
-      if (headerAuthor) metaAuthor = decodeURIComponent(headerAuthor);
-
-      const blob = await res.blob();
-      debugLog('youtube:blob-ready', { videoId, bytes: blob.size, type: blob.type });
-      await idbSet(`yt_blob_${videoId}`, {
-        videoId,
-        blob,
-        title: metaTitle,
-        author: metaAuthor,
-        savedAt: Date.now()
-      });
-
-      $('ytTrackTitle').textContent = metaTitle;
-      $('ytTrackAuthor').textContent = `${metaAuthor} · Đã lưu Cache Local`;
-
-      await loadAudioBlob(blob, `${metaTitle}.m4a`, `YouTube · ${metaAuthor}`);
-      toast(`Đã tải & lưu Cache Local: ${metaTitle}`);
+      manifest = await fetchInputManifest();
     } catch (err) {
-      debugLog('youtube:error', { videoId, message: err.message });
-      try {
-        await loadYoutubeIframeFallback(videoId, metaTitle, metaAuthor);
-        $('ytTrackTitle').textContent = metaTitle;
-        $('ytTrackAuthor').textContent = `${metaAuthor} · Chế độ phát trực tuyến`;
-        toast('Đã kết nối nhạc YouTube trực tuyến.');
-      } catch (fallbackErr) {
-        toast('Không thể lấy nhạc từ link này.');
+      debugLog('input:manifest-error', { message: err.message });
+      return false;
+    }
+    describeInput(manifest);
+    if (!manifest.audio.length && !manifest.images.length && !manifest.lyrics.length) return false;
+    try {
+      if (manifest.audio.length) {
+        const blobs = [];
+        for (const entry of manifest.audio) blobs.push(await fetchInputBlob(entry));
+        const wav = encodeWav(await concatenateAudioBuffers(blobs));
+        await loadAudioBlob(wav, 'input.wav', `${manifest.audio.length} file nhạc nối tiếp`, { skipSave: true });
       }
-    } finally {
-      btn.disabled = false;
-      btnText.textContent = 'Lấy nhạc';
+      if (manifest.images.length) slides = await loadSlides(manifest.images);
+      if (manifest.lyrics.length) {
+        const text = await (await fetchInputBlob(manifest.lyrics[0])).text();
+        const rows = parseLrcRows(text);
+        if (rows.length) applyLrcRows(rows);
+      }
+      draw(time());
+      toast('Đã nạp nhạc, ảnh và lời từ thư mục input.');
+      return true;
+    } catch (err) {
+      debugLog('input:load-error', { message: err.message });
+      toast(`Lỗi nạp thư mục input: ${err.message}`);
+      return false;
     }
   }
 
-  function applyYoutubeThumbnailAsBackground() {
-    if (!currentYtId) return;
-    const hiRes = `https://i.ytimg.com/vi/${currentYtId}/maxresdefault.jpg`;
-    const stdRes = `https://i.ytimg.com/vi/${currentYtId}/hqdefault.jpg`;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (img.width <= 120 && img.src !== stdRes) {
-        img.src = stdRes;
-        return;
-      }
-      background = img;
-      $('imageName').textContent = `YouTube Thumbnail (${currentYtId})`;
-      draw(time());
-      toast('Đã đặt ảnh bìa YouTube làm hình nền!');
-    };
-    img.onerror = () => {
-      if (img.src !== stdRes) {
-        img.src = stdRes;
-      } else {
-        toast('Không tải được ảnh bìa của video này.');
-      }
-    };
-    img.src = hiRes;
-  }
+
+
+
 
   // --- Cosmic Galaxy Canvas Renderer ---
   let bgScaledCanvas = null, bgScaledSource = null;
@@ -1304,64 +1102,25 @@
     return bgScaledCanvas;
   }
 
-  function drawWaterMotion(t, x, y, width, height) {
-    if (!data.waterMotion?.enabled || !background) return;
-    const srcCanvas = getScaledBackground() || background;
-    const top = Math.floor(y + height * clamp(Number(data.waterMotion.horizon) || .805, .55, .95));
-    const amount = Number(data.waterMotion.amount) || 1;
-    const phase = t * Math.PI / 4;
-    const rowStep = recording() ? 10 : 6;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, top, W, H - top);
-    ctx.clip();
-    for (let row = top; row < H; row += rowStep) {
-      const depth = clamp((row - top) / (H - top));
-      const sourceY = ((row - y) / height) * srcCanvas.height;
-      const sourceH = Math.min(srcCanvas.height - sourceY, ((rowStep + 1) / height) * srcCanvas.height);
-      if (sourceH <= 0) continue;
-      const shift = (Math.sin(phase + depth * 22) * 5 + Math.sin(phase * 2 - depth * 13) * 2) * depth * amount;
-      ctx.drawImage(srcCanvas, 0, sourceY, srcCanvas.width, sourceH, x + shift, row, width, rowStep + 1);
-    }
-    ctx.restore();
-  }
 
-  function drawSettingSun(t,x,y,width,height) {
-    if (!data.sunsetSun?.enabled || !data.intro?.enabled) return;
-    const end=Number(data.sunsetSun.end)||28.8;
-    if(t<0 || t>=end)return;
-    const progress=smooth(t/end);
-    const startY=Number(data.sunsetSun.startY)||.665;
-    const endY=Number(data.sunsetSun.endY)||.777;
-    const cx=x+width*.628, cy=y+height*(startY+(endY-startY)*progress);
-    const radius=width*.0145;
-    ctx.save();ctx.beginPath();ctx.rect(0,0,W,y+height*(Number(data.sunsetSun.horizon)||.762));ctx.clip();
-    ctx.globalAlpha=smooth((1-progress)/.28);
-    const halo=ctx.createRadialGradient(cx,cy,radius*.5,cx,cy,radius*4);
-    halo.addColorStop(0,'rgba(255,187,151,.32)');halo.addColorStop(1,'rgba(255,140,170,0)');
-    ctx.fillStyle=halo;ctx.fillRect(cx-radius*4,cy-radius*4,radius*8,radius*8);
-    const disk=ctx.createLinearGradient(0,cy-radius,0,cy+radius);
-    disk.addColorStop(0,'#fff1bc');disk.addColorStop(1,'#ffbc87');
-    ctx.fillStyle=disk;ctx.beginPath();ctx.arc(cx,cy,radius,0,Math.PI*2);ctx.fill();
-    ctx.restore();
-  }
 
   // 2026-11-15: Khách hàng phản hồi nền bị tĩnh quá chán nhưng trước đó nếu giật theo beat lại khó chịu; nên giữ chuyển động trôi chậm điện ảnh rất êm (zoom 1.02 + 0.004*sin) không bị giật cục theo trống mà khung hình vẫn có sức sống.
   function drawBackground(t) {
     const audioPulse = data.backgroundPulse?.enabled ? SongPulse.level(data, t) : 0;
     const video = motionBackgroundFrame(t);
-    if (video || background) {
-      const srcCanvas = video || getScaledBackground() || background;
+    const layers = video ? [{ source: video, alpha: 1 }] : slideLayers(t);
+    if (layers || background) {
+      const drawLayers = layers || [{ source: getScaledBackground() || background, alpha: 1 }];
       const zoom = 1.02 + 0.004 * Math.sin(t * 0.14) + audioPulse * (Number(data.backgroundPulse?.zoom) || 0);
       const w = W * zoom,
         h = H * zoom;
       const x = (W - w) / 2 + Math.sin(t * 0.11) * 4;
       const y = (H - h) / 2 + Math.cos(t * 0.09) * 2.5;
-      ctx.drawImage(srcCanvas, x, y, w, h);
-      drawWaterMotion(t,x,y,w,h);
-      drawSettingSun(t,x,y,w,h);
-    } else if (data.motionTheme === 'percussion') {
-      drawPercussionBackdrop(t);
+      for (const layer of drawLayers) {
+        ctx.globalAlpha = layer.alpha;
+        ctx.drawImage(layer.source, x, y, w, h);
+      }
+      ctx.globalAlpha = 1;
     } else {
       // Deep Space Galaxy Nebula Default Scene
       const sky = ctx.createLinearGradient(0, 0, W * 0.35, H);
@@ -1604,9 +1363,7 @@
   // 2026-11-15: Khách hàng phản hồi cỡ chữ quá nhỏ, thanh kéo cỡ chữ không ăn trên 54px và gõ sửa lời ở cột phải không cập nhật lên màn hình; trước đó requestedSize bị khóa Math.min(..., 54) và wordLayout chỉ lấy chữ cũ trong seg.words mà bỏ qua seg.text mới gõ, nên bỏ giới hạn 54px để nhận đúng data.fontSize và luôn tách từ trực tiếp từ parts.text kết hợp nội suy thời gian tự động.
   function createLyricArtwork(seg, mode, style = {}) {
     const fallDust = mode === 'fall-dust';
-    const localOswald = data.motionTheme === 'wave-wind' && data.font === 'oswald';
-    const family = localOswald ? '"Studio Oswald","Oswald","Segoe UI",Arial,sans-serif'
-      : fallDust && data.font === 'oswald'
+    const family = fallDust && data.font === 'oswald'
         ? '"Oswald","Studio Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif'
         : fontFamily();
     const rawIcon = seg.icon || seg.tag || '';
@@ -1819,363 +1576,12 @@
     return attack * Math.exp(-elapsed / 0.14) * beat.strength * effect.amount;
   }
 
-  function drawPercussionBackdrop(t) {
-    const sky = ctx.createLinearGradient(0, 0, W * 0.24, H);
-    sky.addColorStop(0, '#100e11');
-    sky.addColorStop(0.58, '#1c1012');
-    sky.addColorStop(1, '#351816');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, W, H);
-
-    const glowX = W * 0.5 + 92 * Math.sin(t * 0.1);
-    const glowY = H * 0.92;
-    const glow = ctx.createRadialGradient(glowX, glowY, 22, glowX, glowY, W * 0.62);
-    glow.addColorStop(0, 'rgba(202, 72, 25, .33)');
-    glow.addColorStop(0.43, 'rgba(126, 38, 23, .12)');
-    glow.addColorStop(1, 'rgba(126, 38, 23, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, W, H);
-
-    ctx.strokeStyle = 'rgba(244, 189, 128, .036)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let x = -H; x < W; x += 28) {
-      ctx.moveTo(x, H);
-      ctx.lineTo(x + H, 0);
-    }
-    ctx.stroke();
-  }
 
   let percussionMortar;
 
-  function buildPercussionMortar() {
-    function paint(width, height, originX, originY, painter) {
-      const image = document.createElement('canvas');
-      image.width = width * 2;
-      image.height = height * 2;
-      const art = image.getContext('2d');
-      art.setTransform(2, 0, 0, 2, originX * 2, originY * 2);
-      painter(art);
-      return image;
-    }
 
-    const body = paint(292, 144, 146, 31, art => {
-      const shadow = art.createRadialGradient(0, 0, 8, 0, 0, 126);
-      shadow.addColorStop(0, 'rgba(8, 4, 7, .77)');
-      shadow.addColorStop(1, 'rgba(8, 4, 7, 0)');
-      art.save();
-      art.translate(0, 88);
-      art.scale(1, 0.18);
-      art.fillStyle = shadow;
-      art.fillRect(-126, -126, 252, 252);
-      art.restore();
-
-      const foot = art.createLinearGradient(-63, 0, 63, 0);
-      foot.addColorStop(0, '#251416');
-      foot.addColorStop(0.42, '#653c29');
-      foot.addColorStop(1, '#2b1819');
-      art.fillStyle = foot;
-      art.beginPath();
-      art.moveTo(-55, 67);
-      art.bezierCurveTo(-55, 75, -61, 78, -61, 84);
-      art.bezierCurveTo(-46, 95, 45, 96, 61, 84);
-      art.bezierCurveTo(61, 78, 55, 75, 55, 67);
-      art.closePath();
-      art.fill();
-
-      const wood = art.createLinearGradient(-89, 0, 91, 0);
-      wood.addColorStop(0, '#321c1d');
-      wood.addColorStop(0.23, '#74472f');
-      wood.addColorStop(0.46, '#9c6541');
-      wood.addColorStop(0.67, '#6b3f2b');
-      wood.addColorStop(1, '#30191a');
-      const profile = new Path2D();
-      profile.moveTo(-88, 0);
-      profile.bezierCurveTo(-88, 28, -73, 45, -65, 61);
-      profile.bezierCurveTo(-59, 78, -48, 86, 0, 88);
-      profile.bezierCurveTo(49, 88, 61, 78, 67, 59);
-      profile.bezierCurveTo(82, 35, 86, 22, 88, 0);
-      profile.closePath();
-      art.fillStyle = wood;
-      art.fill(profile);
-
-      art.save();
-      art.clip(profile);
-      const bottomShade = art.createLinearGradient(0, 10, 0, 89);
-      bottomShade.addColorStop(0, 'rgba(39,22,21,0)');
-      bottomShade.addColorStop(1, 'rgba(24,11,16,.68)');
-      art.fillStyle = bottomShade;
-      art.fillRect(-90, 0, 180, 91);
-
-      for (let i = 0; i < 39; i++) {
-        const x = -98 + i * 5.25;
-        const curve = Math.sin(i * 2.47);
-        art.strokeStyle = i % 3 === 0 ? 'rgba(255,207,150,.17)' : 'rgba(54,28,24,.24)';
-        art.lineWidth = 0.6 + (i % 4) * 0.24;
-        art.beginPath();
-        art.moveTo(x, -3);
-        art.bezierCurveTo(x + curve * 7, 24, x * 0.83 - curve * 5, 45, x * .69 + curve * 5, 88);
-        art.stroke();
-      }
-
-      for (const y of [56, 67, 80]) {
-        art.strokeStyle = y === 67 ? 'rgba(241,173,112,.40)' : 'rgba(50,25,25,.58)';
-        art.lineWidth = y === 56 ? 2.1 : 1.1;
-        art.beginPath();
-        art.moveTo(-86, y - 8);
-        art.quadraticCurveTo(0, y + 17, 86, y - 8);
-        art.stroke();
-      }
-      art.restore();
-
-      const rim = art.createLinearGradient(-88, -17, 88, 17);
-      rim.addColorStop(0, '#784935');
-      rim.addColorStop(0.42, '#e0a06b');
-      rim.addColorStop(0.69, '#ac734d');
-      rim.addColorStop(1, '#573126');
-      art.fillStyle = rim;
-      art.beginPath();
-      art.ellipse(0, 0, 89, 24, 0, 0, Math.PI * 2);
-      art.fill();
-
-      const cavity = art.createLinearGradient(0, -19, 0, 19);
-      cavity.addColorStop(0, '#251418');
-      cavity.addColorStop(0.62, '#3b211e');
-      cavity.addColorStop(1, '#825338');
-      art.fillStyle = cavity;
-      art.beginPath();
-      art.ellipse(0, 0, 79, 17, 0, 0, Math.PI * 2);
-      art.fill();
-      art.save();
-      art.clip();
-      const pile = art.createLinearGradient(0, -5, 0, 17);
-      pile.addColorStop(0, '#aa7843');
-      pile.addColorStop(0.55, '#c99b55');
-      pile.addColorStop(1, '#805331');
-      art.fillStyle = pile;
-      art.beginPath();
-      art.ellipse(-3, 8, 65, 12, 0.012, 0, Math.PI * 2);
-      art.fill();
-
-      const bran = ['#d4a15c', '#efca81', '#a97542', '#e3b873'];
-      for (let i = 0; i < 114; i++) {
-        const angle = i * 2.399963;
-        const radius = Math.sqrt((i + 0.5) / 114);
-        const x = -3 + 63 * radius * Math.cos(angle);
-        const y = 7 + 10.9 * radius * Math.sin(angle);
-        art.fillStyle = bran[i % bran.length];
-        art.beginPath();
-        art.ellipse(x, y, 2.3 + (i % 4) * 0.39, 0.85 + (i % 3) * 0.18, Math.sin(i * 4.21) * 1.2, 0, Math.PI * 2);
-        art.fill();
-      }
-      art.restore();
-      art.strokeStyle = 'rgba(53,28,24,.85)';
-      art.lineWidth = 1.6;
-      art.stroke();
-      art.strokeStyle = 'rgba(255,189,123,.27)';
-      art.lineWidth = 1.1;
-      art.beginPath();
-      art.ellipse(-8, 3, 65, 11, 0, 0.03, Math.PI - 0.19);
-      art.stroke();
-    });
-
-    const pestle = paint(68, 170, 34, 145, art => {
-      const shape = new Path2D();
-      shape.moveTo(-6.5, -135);
-      shape.bezierCurveTo(-6, -143, 7, -142, 7, -135);
-      shape.bezierCurveTo(8, -111, 6, -77, 9, -47);
-      shape.bezierCurveTo(9, -32, 13, -15, 14, -4);
-      shape.bezierCurveTo(15, 8, 8, 13, 0, 13);
-      shape.bezierCurveTo(-9, 13, -15, 8, -14, -4);
-      shape.bezierCurveTo(-13, -19, -9, -35, -9, -47);
-      shape.bezierCurveTo(-6, -80, -8, -107, -6.5, -135);
-      shape.closePath();
-
-      const shaft = art.createLinearGradient(-15, 0, 15, 0);
-      shaft.addColorStop(0, '#583628');
-      shaft.addColorStop(0.28, '#ba814f');
-      shaft.addColorStop(0.52, '#d09a63');
-      shaft.addColorStop(0.76, '#875332');
-      shaft.addColorStop(1, '#4d2925');
-      art.fillStyle = shaft;
-      art.fill(shape);
-      art.save();
-      art.clip(shape);
-      const shade = art.createLinearGradient(0, -37, 0, 13);
-      shade.addColorStop(0, 'rgba(55,28,25,0)');
-      shade.addColorStop(1, 'rgba(51,24,22,.66)');
-      art.fillStyle = shade;
-      art.fillRect(-15, -38, 30, 53);
-      art.lineWidth = 0.8;
-      for (let i = 0; i < 9; i++) {
-        const x = (i - 4) * 2.7;
-        art.strokeStyle = i % 2 ? 'rgba(238,181,122,.24)' : 'rgba(73,42,29,.45)';
-        art.beginPath();
-        art.moveTo(x * .53, -136);
-        art.bezierCurveTo(x * .72 + 1.5, -88, x * .69 - 1.8, -55, x, 10);
-        art.stroke();
-      }
-
-      for (const y of [-124, -120, -116]) {
-        art.strokeStyle = 'rgba(66,34,27,.48)';
-        art.beginPath();
-        art.moveTo(-8, y);
-        art.quadraticCurveTo(0, y + 3, 8, y);
-        art.stroke();
-      }
-      art.restore();
-      art.strokeStyle = 'rgba(41,22,22,.64)';
-      art.lineWidth = 0.9;
-      art.stroke(shape);
-    });
-
-    const lip = paint(200, 61, 100, 28, art => {
-      const front = art.createLinearGradient(0, 0, 0, 25);
-      front.addColorStop(0, '#d99b67');
-      front.addColorStop(0.72, '#9c6140');
-      front.addColorStop(1, '#754531');
-      art.fillStyle = front;
-      art.beginPath();
-      art.moveTo(-89, 0);
-      art.bezierCurveTo(-87, 32, 87, 32, 89, 0);
-      art.bezierCurveTo(77, 22, -77, 22, -89, 0);
-      art.fill();
-      art.strokeStyle = 'rgba(255,199,139,.6)';
-      art.lineWidth = 1.25;
-      art.beginPath();
-      art.moveTo(-86, 3);
-      art.bezierCurveTo(-66, 27, 57, 29, 84, 5);
-      art.stroke();
-    });
-    return { body, pestle, lip };
-  }
-
-  function drawPercussionMortar(x, y, t, pulse) {
-    percussionMortar ??= buildPercussionMortar();
-    const { body, pestle, lip } = percussionMortar;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.globalAlpha = 0.86 + pulse * 0.14;
-    ctx.drawImage(body, -146, -31, 292, 144);
-
-    ctx.save();
-    ctx.translate(3, -39 + Math.min(1, pulse * 1.65) * 45);
-    ctx.rotate(0.31 + Math.sin(t * 1.8) * 0.018 - pulse * 0.11);
-    ctx.drawImage(pestle, -34, -145, 68, 170);
-    ctx.restore();
-
-    ctx.drawImage(lip, -100, -28, 200, 61);
-    ctx.restore();
-  }
-
-  function drawPercussionGrain(x, y, elapsed, strength, grainScene, beatIndex) {
-    const age = elapsed - 0.057;
-    if (age < 0 || age > 0.57) return;
-    const count = Math.round(5 + 10 * strength + 5 * grainScene);
-    const colors = ['#c58d4c', '#f2c982', '#ffdf9d'];
-    for (let i = 0; i < count; i++) {
-      const seed = particles[(beatIndex * 11 + i * 7) % particles.length];
-      const flight = Math.min(1, age / (0.36 + seed.z * 0.21));
-      if (flight >= 1) continue;
-      const spread = (i % 2 ? 1 : -1) * (10 + seed.x * (90 + 55 * strength));
-      const height = 26 + seed.y * (48 + 26 * strength + 19 * grainScene);
-      const rx = 2.2 + 2.1 * seed.z;
-      const gy = y - 4 - 4 * height * flight * (1 - flight);
-      const gx = x + (seed.y - 0.5) * 20 + spread * flight;
-      const rotation = seed.phase + 5.4 * flight * (i % 2 ? 1 : -1);
-      ctx.globalAlpha = smooth(flight / 0.13) * smooth((1 - flight) / 0.29) * (0.61 + 0.39 * strength);
-      ctx.fillStyle = colors[i % colors.length];
-      ctx.beginPath();
-      ctx.ellipse(gx, gy, rx, rx * 0.34, rotation, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  function drawPercussionAccents(t) {
-    const pulse = beatPulse(t);
-    const { r, g, b } = hexToRgb(data.accentColor);
-    const strikeY = H * 0.79;
-    const scene = data.percussionScenes?.find(cue => t >= cue.start && t < cue.end);
-    const sceneOpacity = scene ? smooth((t - scene.start) / 0.8) * smooth((scene.end - t) / 0.8) : 0;
-    ctx.save();
-
-    if (scene?.type === 'moon') {
-      const moonX = W * 0.80;
-      const moonY = H * 0.24;
-      const halo = ctx.createRadialGradient(moonX, moonY, 12, moonX, moonY, 140);
-      halo.addColorStop(0, '#edecda');
-      halo.addColorStop(0.27, 'rgba(174, 194, 220, .20)');
-      halo.addColorStop(1, 'rgba(174, 194, 220, 0)');
-      ctx.globalAlpha = sceneOpacity * 0.72;
-      ctx.fillStyle = halo;
-      ctx.fillRect(moonX - 140, moonY - 140, 280, 280);
-      ctx.fillStyle = '#f0e7cd';
-      ctx.beginPath();
-      ctx.arc(moonX, moonY, 18, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    if (scene?.type === 'cradle') {
-      ctx.globalAlpha = sceneOpacity * 0.48;
-      ctx.strokeStyle = '#d3a17d';
-      ctx.lineWidth = 2;
-      const sway = 29 * Math.sin(t * 2.2);
-      ctx.beginPath();
-      ctx.moveTo(W * .31, H * .65);
-      ctx.quadraticCurveTo(W / 2 + sway, H * .86, W * .69, H * .65);
-      ctx.stroke();
-    }
-
-    const fire = scene?.type === 'fire' ? sceneOpacity : 0;
-    const grain = scene?.type === 'grain' ? sceneOpacity : 0;
-    const halfWidth = W * (0.14 + pulse * 0.08);
-    const line = ctx.createLinearGradient(W / 2 - halfWidth, 0, W / 2 + halfWidth, 0);
-    line.addColorStop(0, `rgba(${r},${g},${b},0)`);
-    line.addColorStop(0.5, `rgba(${r},${g},${b},.82)`);
-    line.addColorStop(1, `rgba(${r},${g},${b},0)`);
-    ctx.fillStyle = line;
-    ctx.globalAlpha = 0.38 + pulse * 0.55;
-    ctx.fillRect(W / 2 - halfWidth, strikeY, 2 * halfWidth, 1 + 3 * pulse);
-
-    const beats = data.beatEffect?.beats || [];
-    for (let index = beats.length - 1; index >= 0; index--) {
-      const beat = beats[index];
-      const elapsed = t - beat.time;
-      if (elapsed < 0) continue;
-      if (elapsed > 1.12) break;
-      if (beat.strength < 0.56) continue;
-      const progress = elapsed / 1.12;
-      const radius = 24 + 350 * (1 - (1 - progress) ** 2);
-      ctx.globalAlpha = (1 - progress) ** 2 * beat.strength * 0.62;
-      ctx.strokeStyle = data.accentColor;
-      ctx.lineWidth = 1.1 + 2.4 * (1 - progress);
-      ctx.beginPath();
-      ctx.ellipse(W / 2, strikeY, radius, radius * 0.19, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      drawPercussionGrain(W / 2, strikeY, elapsed, beat.strength, grain, index);
-    }
-
-    drawPercussionMortar(W / 2, strikeY, t, pulse);
-
-    ctx.fillStyle = data.accentColor;
-    for (let i = 0; i < 32; i++) {
-      const particle = particles[i];
-      const age = (particle.phase / (2 * Math.PI) + t * (0.092 + particle.v * 0.017)) % 1;
-      const x = W * (0.12 + particle.x * 0.76) + Math.sin(age * 3 + particle.phase) * 62;
-      const y = H * (0.96 - (0.23 + fire * 0.22) * age) - 24 * pulse;
-      ctx.globalAlpha = Math.sin(age * Math.PI) * (0.10 + 0.35 * pulse + fire * .30);
-      ctx.fillRect(x, y, 1 + particle.z * 2, 1 + particle.z * 3 + pulse * 5);
-    }
-
-    ctx.restore();
-  }
 
   function drawBeatAccents(t) {
-    if (data.motionTheme === 'percussion') {
-      drawPercussionAccents(t);
-      return;
-    }
-    if(data.motionTheme==='ballad'){drawBalladAtmosphere(t);return;}
     const pulse = beatPulse(t);
     if (pulse < 0.002) return;
     const { r, g, b } = hexToRgb(data.accentColor);
@@ -2195,305 +1601,15 @@
     ctx.restore();
   }
 
-  function instrumentalVisibility(t, lead = 2, tail = 0.4, fade = 0.8) {
-    let visibility = 1;
-    for (const seg of sortedLyrics()) {
-      const begin = Math.max(0, seg.start - lead);
-      const end = seg.end + tail;
-      if (t >= begin && t <= end) return 0;
-      const distance = t < begin ? begin - t : t - end;
-      visibility = Math.min(visibility, clamp(distance / fade, 0, 1));
-    }
-    return visibility;
-  }
 
-  function spectrumAt(t, band) {
-    const spectrum=data.beatEffect?.spectrum;
-    if (!spectrum?.frames.length) return beatPulse(t);
-    const position=clamp(t*spectrum.fps,0,spectrum.frames.length-1);
-    const at=Math.floor(position), blend=smooth(position-at);
-    const a=spectrum.frames[at], b=spectrum.frames[Math.min(at+1,spectrum.frames.length-1)];
-    const index=Math.min(band,spectrum.bands-1);
-    return (a[index]+(b[index]-a[index])*blend)/255;
-  }
 
   const musicGlyphs = new Map();
-  function musicGlyph(symbol) {
-    if (musicGlyphs.has(symbol)) return musicGlyphs.get(symbol);
-    const layer=document.createElement('canvas');layer.width=160;layer.height=160;
-    const g=layer.getContext('2d');g.font='100px "Segoe UI Emoji",sans-serif';
-    g.textAlign='center';g.textBaseline='middle';g.fillText(symbol,80,83);
-    musicGlyphs.set(symbol,layer);return layer;
-  }
 
   let introArtwork=null, introArtworkKey='';
   let storybookArtwork=null, storybookKey='';
-  // 2026-11-15: Khách hàng phản hồi tên bài hát chưa rõ với nền; trước đó drawStorybookIntro dùng tông mực tối (ink đậm) không có bóng đổ hay hào quang khiến chữ bị chìm vào nền đêm tối, nên nâng cấp đổ bóng kép (deep contrast shadow + accent glow aura) và dùng màu chữ sáng nổi bật rõ nét trên mọi nền.
-  function drawStorybookIntro(t) {
-    const intro=data.intro;
-    const end=Math.min(Number(intro.end)||30,(sortedLyrics()[0]?.start||31.2)-1.2);
-    if(t<0 || t>=end)return;
-    const head=intro.headline||'Yêu Em', tail=intro.subline||'Đến giây phút cuối cùng';
-    const key=JSON.stringify([head,tail,intro.subtitle,intro.ink,intro.secondaryInk,intro.creditInk,data.accentColor]);
-    if(!storybookArtwork || key!==storybookKey){
-      storybookKey=key;
-      const raster=(text,font,height,color,spacing=0)=>{
-        const c=document.createElement('canvas');c.width=W;c.height=height;
-        const g=c.getContext('2d');g.font=font;g.textBaseline='middle';
-        const letters=[...text];const width=letters.reduce((n,ch)=>n+g.measureText(ch).width,0)+Math.max(0,letters.length-1)*spacing;
-
-        // Deep contrast background shadow
-        g.fillStyle='#000000';
-        g.shadowColor='rgba(0,0,0,0.92)';
-        g.shadowBlur=18;
-        g.shadowOffsetY=4;
-        let x=(W-width)/2;
-        for(const ch of letters){g.fillText(ch,x,height/2);x+=g.measureText(ch).width+spacing;}
-
-        // Pure white luminous halo with deep contrast shadow
-        g.shadowColor='rgba(255, 255, 255, 0.95)';
-        g.shadowBlur=22;
-        g.shadowOffsetY=0;
-        g.fillStyle='#ffffff';
-        x=(W-width)/2;
-        for(const ch of letters){g.fillText(ch,x,height/2);x+=g.measureText(ch).width+spacing;}
-
-        // Crisp pure white core
-        g.shadowBlur=4;
-        g.fillStyle='#ffffff';
-        x=(W-width)/2;
-        for(const ch of letters){g.fillText(ch,x,height/2);x+=g.measureText(ch).width+spacing;}
-
-        return {canvas:c,width};
-      };
-      storybookArtwork={
-        head:raster(head,'italic 600 140px "Playfair Display",Georgia,serif',230,'#ffffff'),
-        tail:raster(tail.toLocaleUpperCase('vi-VN'),'600 32px "Be Vietnam Pro",sans-serif',100,'#ffffff',3.2),
-        credit:raster(intro.subtitle||'','500 22px "Be Vietnam Pro",sans-serif',70,'#ffffff')
-      };
-    }
-    const out=smooth((end-t)/1.4), enter=smooth((t-.25)/1.7), reveal=smooth((t-1.5)/1.7);
-    const art=storybookArtwork;
-    ctx.save();
-    ctx.globalAlpha=enter*out;
-    ctx.drawImage(art.head.canvas,-26*(1-enter),H*.22-115+22*(1-enter));
-    ctx.globalAlpha=reveal*out;
-    ctx.save();ctx.beginPath();ctx.rect((W-art.tail.width)/2-6,H*.345-50,(art.tail.width+12)*reveal,100);ctx.clip();
-    ctx.drawImage(art.tail.canvas,0,H*.345-50);ctx.restore();
-    const line=smooth((t-2.5)/1.5);
-    ctx.globalAlpha=line*out*.8;
-    ctx.strokeStyle='#ffffff';
-    ctx.shadowColor='rgba(0, 0, 0, 0.9)';
-    ctx.shadowBlur=8;
-    ctx.lineWidth=2;
-    ctx.beginPath();ctx.moveTo(W*.5-90*line,H*.392);ctx.lineTo(W*.5+90*line,H*.392);ctx.stroke();
-    ctx.shadowBlur=0;
-    ctx.globalAlpha=smooth((t-2.8)/1.5)*out*.88;
-    ctx.drawImage(art.credit.canvas,0,H*.435-35);
-    ctx.restore();
-  }
 
   let balladTitleArtwork=null, balladTitleKey='';
-  function drawBalladIntro(t) {
-    const intro=data.intro;
-    const end=Math.min(Number(intro.titleEnd)||15.5,Number(intro.end)||30);
-    if(t<0 || t>=end)return;
-    const lines=intro.lines||['Yêu em đến','giây phút cuối cùng'];
-    const key=JSON.stringify([lines,intro.subtitle]);
-    if(!balladTitleArtwork || key!==balladTitleKey){
-      balladTitleKey=key;
-      balladTitleArtwork=lines.map((text,index)=>{
-        const c=document.createElement('canvas');c.width=1200;c.height=170;
-        const g=c.getContext('2d');
-        g.font='italic 500 84px "Lora",Georgia,serif';g.textBaseline='middle';
-        g.fillStyle=index?'#dae7f2':'#f1f5f8';
-        g.fillText(text,10,85,1150);return c;
-      });
-      const credit=document.createElement('canvas');credit.width=1200;credit.height=70;
-      const g=credit.getContext('2d');g.font='400 22px "Be Vietnam Pro",sans-serif';
-      g.fillStyle='#9cb7cb';g.textBaseline='middle';g.fillText(intro.subtitle||'',10,35);
-      balladTitleArtwork.push(credit);
-    }
-    const fade=smooth((end-t)/2.2);
-    ctx.save();
-    for(let i=0;i<2;i++){
-      const appear=smooth((t-(1+i*1.3))/1.9);
-      ctx.globalAlpha=appear*fade;
-      ctx.drawImage(balladTitleArtwork[i],W*.125+14*(1-appear),H*(.43+i*.115)-85);
-    }
-    ctx.globalAlpha=smooth((t-4.5)/1.5)*fade*.8;
-    ctx.drawImage(balladTitleArtwork[2],W*.125,H*.68-35);
-    ctx.restore();
-  }
 
-  function drawBalladAtmosphere(t) {
-    const gap=instrumentalVisibility(t);
-    const energy=data.beatEffect?.enabled ? spectrumAt(t,3)*(data.beatEffect.amount||0) : 0;
-    ctx.save();
-    const light=ctx.createRadialGradient(W*.55,H*.43,20,W*.55,H*.43,W*.55);
-    light.addColorStop(0,`rgba(134,188,219,${.014+energy*.035})`);
-    light.addColorStop(1,'rgba(134,188,219,0)');
-    ctx.fillStyle=light;ctx.fillRect(0,0,W,H);
-    for(let i=0;i<14;i++){
-      const p=particles[i];
-      const travel=mod(t*.018+p.phase/(Math.PI*2),1);
-      const alpha=Math.sin(travel*Math.PI)**2*(.08+.16*gap);
-      const x=W*(.12+p.x*.76)+Math.sin(t*.16+p.phase)*14;
-      const y=H*(.76-travel*.30);
-      ctx.globalAlpha=alpha;ctx.fillStyle='#c4e4ee';
-      ctx.beginPath();ctx.arc(x,y,.9+p.z*1.2,0,Math.PI*2);ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  // 2026-11-16: Khách hàng yêu cầu hiệu ứng nhạc dạo và chạy chữ mới có beat theo nhịp cho bài Remix trên nền Hồ Hoàng Hôn Dưới Ánh Trăng Sao (giữ font Oswald); bổ sung drawRemixIntro với vòng sóng phổ nhạc tròn + hào quang neon theo nhịp trống Cha Cha Cha và nâng cấp drawInstrumental + drawWords đập theo beat.
-  function drawRemixIntro(t) {
-    const intro = data.intro;
-    const first = sortedLyrics()[0]?.start ?? 15.1;
-    const end = Math.max(0, Math.min(Number(intro.end) || first - 0.35, first - 0.35));
-    if (end <= 0 || t < 0 || t >= end) return;
-    const title = String(intro.title || data.songTitle || '').trim();
-    const subtitle = String(intro.subtitle || data.artist || '').trim();
-    const upperTitle = title.toLocaleUpperCase('vi-VN');
-    const subUpper = subtitle.toLocaleUpperCase('vi-VN');
-    const fontReady = isCanvasFontReady('700 84px "Oswald"', upperTitle + ' ' + subUpper);
-    const key = JSON.stringify(['remix', title, subtitle, data.accentColor, fontReady]);
-    if (!introArtwork || key !== introArtworkKey) {
-      introArtworkKey = key;
-      if (!fontReady && document.fonts?.load) {
-        document.fonts.load('700 84px "Oswald"', upperTitle + ' ' + subUpper).then(() => { clearAllTextArtworks(); draw(time()); }).catch(() => {});
-      }
-      introArtwork = document.createElement('canvas');
-      introArtwork.width = W;
-      introArtwork.height = 320;
-      const g = introArtwork.getContext('2d');
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.font = '700 84px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif';
-      const fitted = Math.min(84, 84 * (W * 0.86) / Math.max(1, g.measureText(upperTitle).width));
-      g.font = `700 ${fitted}px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif`;
-
-      // Deep contrast shadow
-      g.shadowColor = 'rgba(0, 0, 0, 0.95)';
-      g.shadowBlur = 18;
-      g.shadowOffsetY = 4;
-      g.fillStyle = '#000000';
-      g.fillText(upperTitle, W / 2, 118);
-
-      // Outer neon cyan-sunset halo
-      g.shadowColor = data.accentColor || '#38bdf8';
-      g.shadowBlur = 28;
-      g.shadowOffsetY = 0;
-      g.fillStyle = '#ffffff';
-      g.fillText(upperTitle, W / 2, 118);
-
-      // Crisp white core
-      g.shadowColor = '#fbbf24';
-      g.shadowBlur = 10;
-      g.fillStyle = '#ffffff';
-      g.fillText(upperTitle, W / 2, 118);
-
-      // Subtitle badge
-      g.font = '600 26px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif';
-      const subW = g.measureText(subUpper).width + 64;
-      g.shadowColor = 'rgba(0, 0, 0, 0.85)';
-      g.shadowBlur = 12;
-      g.fillStyle = 'rgba(8, 15, 35, 0.72)';
-      g.strokeStyle = data.accentColor || '#38bdf8';
-      g.lineWidth = 1.8;
-      g.beginPath();
-      g.roundRect((W - subW) / 2, 186, subW, 48, 24);
-      g.fill();
-      g.stroke();
-
-      g.shadowColor = data.accentColor || '#38bdf8';
-      g.shadowBlur = 10;
-      g.fillStyle = '#fef08a';
-      g.fillText(subUpper, W / 2, 211);
-    }
-
-    const enter = smooth(t / 0.9);
-    const out = smooth((end - t) / 0.9);
-    const alpha = enter * out;
-    const pulse = beatPulse(t);
-    const cx = W * 0.5, cy = H * 0.23;
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-
-    // Expanding beat shockwave rings around the emblem
-    for (let r = 0; r < 2; r++) {
-      const phase = ((t * 1.1 + r * 0.5) % 1);
-      ctx.save();
-      ctx.globalAlpha = alpha * (1 - phase) * (0.35 + 0.45 * pulse);
-      ctx.strokeStyle = r === 0 ? (data.accentColor || '#38bdf8') : '#fbbf24';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 58 + phase * 95 + pulse * 18, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Radial 36-bar circular equalizer synced to spectrum & beat
-    const radialBars = 36;
-    const baseRadius = 56 + pulse * 10;
-    for (let i = 0; i < radialBars; i++) {
-      const angle = (i / radialBars) * Math.PI * 2 - Math.PI / 2 + t * 0.25;
-      const band = Math.floor(Math.abs((i % 18) - 9) * 1.8);
-      const lvl = spectrumAt(t, band);
-      const barLen = 8 + lvl * 42 + pulse * 18;
-      const x1 = cx + Math.cos(angle) * baseRadius;
-      const y1 = cy + Math.sin(angle) * baseRadius;
-      const x2 = cx + Math.cos(angle) * (baseRadius + barLen);
-      const y2 = cy + Math.sin(angle) * (baseRadius + barLen);
-      ctx.strokeStyle = i % 2 === 0 ? '#38bdf8' : '#fbbf24';
-      ctx.lineWidth = 3.2;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-    }
-
-    // Center pulsing emblem
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(0.76 + pulse * 0.14, 0.76 + pulse * 0.14);
-    ctx.drawImage(musicGlyph('🎧'), -80, -80);
-    ctx.restore();
-
-    // Title & subtitle with beat breath and slide-in
-    ctx.save();
-    const titleY = H * 0.46;
-    const titleScale = (0.94 + 0.06 * enter) * (1 + pulse * 0.028);
-    ctx.translate(W / 2, titleY);
-    ctx.scale(titleScale, titleScale);
-    ctx.drawImage(introArtwork, -W / 2, -140);
-
-    // Beat-reactive laser wings beside the title
-    const wingSpan = (180 + pulse * 140) * enter;
-    const wingGradL = ctx.createLinearGradient(-wingSpan - 120, 0, -60, 0);
-    wingGradL.addColorStop(0, 'rgba(56, 189, 248, 0)');
-    wingGradL.addColorStop(1, '#fbbf24');
-    ctx.strokeStyle = wingGradL;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(-wingSpan - 120, 18);
-    ctx.lineTo(-60, 18);
-    ctx.stroke();
-
-    const wingGradR = ctx.createLinearGradient(60, 0, wingSpan + 120, 0);
-    wingGradR.addColorStop(0, '#fbbf24');
-    wingGradR.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    ctx.strokeStyle = wingGradR;
-    ctx.beginPath();
-    ctx.moveTo(60, 18);
-    ctx.lineTo(wingSpan + 120, 18);
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.restore();
-  }
 
   let sunsetRemixArtwork = null, sunsetRemixKey = '';
   let homecomingArtwork = null, homecomingKey = '';
@@ -2514,1318 +1630,17 @@
     balladTitleKey = '';
   }
 
-  // 2026-11-16: Khách hàng yêu cầu thêm bài thứ 2 (Đến Khi Nào - ChaChaCha Remix) nối sau bài 1 trên cùng hình nền Hồ Hoàng Hôn Dưới Ánh Trăng Sao nhưng có hiệu ứng nhạc dạo và chạy chữ khác một chút, đồng thời sửa lỗi font chữ "ĐẾN KHI NÀO" bị rơi vào Arial Black/Times New Roman; dùng đúng weight 700 cho Oswald kèm fallback Be Vietnam Pro và kiểm tra isCanvasFontReady trước khi khóa sunsetRemixKey.
-  function drawSunsetRemixIntro(t, customCfg = null) {
-    const cfg = customCfg || data.intro;
-    if (!cfg?.enabled) return;
-    const start = Number(cfg.start) || 0;
-    const first = sortedLyrics()[0]?.start ?? 32.1;
-    const end = Number(cfg.end) || (start + Math.max(5, first - 0.4));
-    if (t < start || t >= end) return;
-    const localT = t - start;
-    const dur = end - start;
-    const title = String(cfg.title || data.songTitle || '').trim();
-    const subtitle = String(cfg.subtitle || data.artist || '').trim();
-    const upperTitle = title.toLocaleUpperCase('vi-VN');
-    const subUpper = subtitle.toLocaleUpperCase('vi-VN');
-    const fontReady = isCanvasFontReady('700 86px "Oswald"', upperTitle + ' ' + subUpper);
-    const key = JSON.stringify(['sunset-remix', title, subtitle, fontReady]);
-    if (!sunsetRemixArtwork || key !== sunsetRemixKey) {
-      sunsetRemixKey = key;
-      if (!fontReady && document.fonts?.load) {
-        document.fonts.load('700 86px "Oswald"', upperTitle + ' ' + subUpper).then(() => { clearAllTextArtworks(); draw(time()); }).catch(() => {});
-      }
-      sunsetRemixArtwork = document.createElement('canvas');
-      sunsetRemixArtwork.width = W;
-      sunsetRemixArtwork.height = 360;
-      const g = sunsetRemixArtwork.getContext('2d');
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.font = '700 86px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif';
-      const fitted = Math.min(86, 86 * (W * 0.86) / Math.max(1, g.measureText(upperTitle).width));
-      g.font = `700 ${fitted}px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif`;
 
-      g.shadowColor = 'rgba(0, 0, 0, 0.95)';
-      g.shadowBlur = 18;
-      g.shadowOffsetY = 4;
-      g.fillStyle = '#000000';
-      g.fillText(upperTitle, W / 2, 134);
 
-      g.shadowColor = '#fb923c';
-      g.shadowBlur = 30;
-      g.shadowOffsetY = 0;
-      g.fillStyle = '#ffffff';
-      g.fillText(upperTitle, W / 2, 134);
-
-      g.shadowColor = '#f472b6';
-      g.shadowBlur = 12;
-      g.fillStyle = '#fffbeb';
-      g.fillText(upperTitle, W / 2, 134);
-
-      g.font = '600 26px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif';
-      const subW = g.measureText(subUpper).width + 72;
-      g.shadowColor = 'rgba(0, 0, 0, 0.88)';
-      g.shadowBlur = 12;
-      g.fillStyle = 'rgba(28, 12, 24, 0.76)';
-      g.strokeStyle = '#fb923c';
-      g.lineWidth = 2;
-      g.beginPath();
-      g.roundRect((W - subW) / 2, 206, subW, 50, 12);
-      g.fill();
-      g.stroke();
-
-      g.shadowColor = '#fb923c';
-      g.shadowBlur = 10;
-      g.fillStyle = '#fed7aa';
-      g.fillText(subUpper, W / 2, 232);
-    }
-
-    const enter = smooth(localT / 0.95);
-    const out = smooth((dur - localT) / 0.95);
-    const alpha = enter * out;
-    const pulse = beatPulse(t);
-    const cx = W * 0.5, cy = H * 0.23;
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-
-    // Expanding sunset shockwave rings from 0.0s onward
-    for (let r = 0; r < 3; r++) {
-      const phase = (t * 0.95 + r / 3) % 1;
-      ctx.save();
-      ctx.globalAlpha = alpha * (1 - phase) * (0.38 + 0.42 * pulse);
-      ctx.strokeStyle = r % 2 === 0 ? '#fb923c' : '#fde047';
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 56 + phase * 115 + pulse * 16, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Rotating diamond beat frame around sunset emblem
-    for (let d = 0; d < 2; d++) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(t * (d === 0 ? 0.85 : -0.65) + d * (Math.PI / 4));
-      const sz = 66 + d * 22 + pulse * 20 + Math.sin(t * 4.5 + d) * 6;
-      ctx.strokeStyle = d === 0 ? '#fb923c' : '#f472b6';
-      ctx.shadowColor = ctx.strokeStyle;
-      ctx.shadowBlur = 14;
-      ctx.lineWidth = 2.4;
-      ctx.strokeRect(-sz / 2, -sz / 2, sz, sz);
-      ctx.restore();
-    }
-
-    // Sunburst upper-arc equalizer (reads melody + bass bands + continuous harmonic wave so 0s-16s never freezes)
-    const arcBars = 32;
-    const arcRadius = 74 + pulse * 10;
-    for (let i = 0; i <= arcBars; i++) {
-      const u = i / arcBars;
-      const angle = Math.PI + u * Math.PI;
-      const midBand = 6 + (i % 12);
-      const bassBand = Math.min(5, Math.floor(Math.abs(u - 0.5) * 12));
-      const specVal = Math.max(spectrumAt(t, midBand), spectrumAt(t, bassBand));
-      const harmonic = 0.28 + 0.24 * Math.sin(t * 6.8 + i * 0.48) + 0.16 * Math.cos(t * 4.3 - i * 0.35);
-      const lvl = Math.max(specVal, harmonic);
-      const barLen = 12 + lvl * 52 + pulse * 22;
-      const x1 = cx + Math.cos(angle) * arcRadius;
-      const y1 = cy + Math.sin(angle) * arcRadius;
-      const x2 = cx + Math.cos(angle) * (arcRadius + barLen);
-      const y2 = cy + Math.sin(angle) * (arcRadius + barLen);
-      ctx.strokeStyle = i % 2 === 0 ? '#fb923c' : '#fde047';
-      ctx.lineWidth = 3.6;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
-    }
-
-    ctx.save();
-    ctx.translate(cx, cy + Math.sin(t * 3.6) * 4);
-    const emblemScale = 0.78 + pulse * 0.16 + 0.04 * Math.sin(t * 5.2);
-    ctx.scale(emblemScale, emblemScale);
-    ctx.drawImage(musicGlyph('🌅'), -80, -80);
-    ctx.restore();
-
-    ctx.save();
-    const titleY = H * 0.46;
-    const bounceOffset = Math.sin(localT * 3.6) * 4.5 - pulse * 7;
-    const titleScale = (0.92 + 0.08 * enter) * (1 + pulse * 0.035 + 0.012 * Math.sin(t * 4.8));
-    ctx.translate(W / 2, titleY + bounceOffset);
-    ctx.scale(titleScale, titleScale);
-    ctx.drawImage(sunsetRemixArtwork, -W / 2, -145);
-
-    // Animated sunset laser wings flanking the title badge
-    const wingSpan = (190 + pulse * 150 + 35 * Math.sin(t * 5.0)) * enter;
-    const wingGradL = ctx.createLinearGradient(-wingSpan - 130, 0, -65, 0);
-    wingGradL.addColorStop(0, 'rgba(251, 146, 60, 0)');
-    wingGradL.addColorStop(1, '#fde047');
-    ctx.strokeStyle = wingGradL;
-    ctx.lineWidth = 2.8;
-    ctx.beginPath();
-    ctx.moveTo(-wingSpan - 130, 22);
-    ctx.lineTo(-65, 22);
-    ctx.stroke();
-
-    const wingGradR = ctx.createLinearGradient(65, 0, wingSpan + 130, 0);
-    wingGradR.addColorStop(0, '#fde047');
-    wingGradR.addColorStop(1, 'rgba(251, 146, 60, 0)');
-    ctx.strokeStyle = wingGradR;
-    ctx.beginPath();
-    ctx.moveTo(65, 22);
-    ctx.lineTo(wingSpan + 130, 22);
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.restore();
-  }
-
-  // 2026-11-16: Khách hàng yêu cầu làm nguyên bài "Đi Về Nhà (Nhạc Sống Thôn Quê Cha Cha Cha)" với ảnh nền "Lối Về Nhà Trong Hoàng Hôn.png" và animation sáng tạo dạo nhạc hoàn toàn khác các video trước; bổ sung drawHomecomingIntro (đĩa than vàng xoay + đôi cánh sóng nhạc ngang đối xứng trên bầu trời hoàng hôn) và drawHomecomingInstrumental (khói nhạc ống khói + ánh đèn cửa sổ ấm áp + con đường sóng nhạc 3D uốn lượn về nhà).
-  function drawHomecomingIntro(t, customCfg = null) {
-    const cfg = customCfg || data.intro;
-    if (!cfg?.enabled) return;
-    const isOutro = t >= 246.5 && t <= 278.8;
-    const start = isOutro ? 246.5 : (Number(cfg.start) || 0);
-    const end = isOutro ? 278.8 : (Number(cfg.end) || 18.8);
-    if (t < start || t >= end) return;
-    const localT = t - start;
-    const dur = Math.max(1, end - start);
-    const title = String(cfg.title || data.songTitle || 'Đi Về Nhà').trim();
-    const subtitle = String(cfg.subtitle || data.artist || '').trim();
-    const upperTitle = title.toLocaleUpperCase('vi-VN');
-    const subUpper = subtitle.toLocaleUpperCase('vi-VN');
-    const fontReady = isCanvasFontReady('700 84px "Oswald"', upperTitle + ' ' + subUpper);
-    const key = JSON.stringify(['homecoming-remix', title, subtitle, fontReady]);
-    if (!homecomingArtwork || key !== homecomingKey) {
-      homecomingKey = key;
-      if (!fontReady && document.fonts?.load) {
-        document.fonts.load('700 84px "Oswald"', upperTitle + ' ' + subUpper).then(() => { clearAllTextArtworks(); draw(time()); }).catch(() => {});
-      }
-      homecomingArtwork = document.createElement('canvas');
-      homecomingArtwork.width = W;
-      homecomingArtwork.height = 290;
-      const g = homecomingArtwork.getContext('2d');
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.font = '700 80px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif';
-      const fitted = Math.min(80, 80 * (W * 0.84) / Math.max(1, g.measureText(upperTitle).width));
-      g.font = `700 ${fitted}px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif`;
-
-      g.shadowColor = 'rgba(15, 10, 5, 0.95)';
-      g.shadowBlur = 18;
-      g.shadowOffsetY = 4;
-      g.fillStyle = '#000000';
-      g.fillText(upperTitle, W / 2, 108);
-
-      g.shadowColor = '#f59e0b';
-      g.shadowBlur = 28;
-      g.shadowOffsetY = 0;
-      g.fillStyle = '#ffffff';
-      g.fillText(upperTitle, W / 2, 108);
-
-      g.shadowColor = '#fde047';
-      g.shadowBlur = 10;
-      g.fillStyle = '#fffbeb';
-      g.fillText(upperTitle, W / 2, 108);
-
-      g.font = '600 24px "Oswald","Be Vietnam Pro","Segoe UI",Arial,sans-serif';
-      const subW = g.measureText(subUpper).width + 68;
-      g.shadowColor = 'rgba(0, 0, 0, 0.88)';
-      g.shadowBlur = 12;
-      g.fillStyle = 'rgba(36, 18, 10, 0.78)';
-      g.strokeStyle = '#fbbf24';
-      g.lineWidth = 2;
-      g.beginPath();
-      g.roundRect((W - subW) / 2, 168, subW, 46, 23);
-      g.fill();
-      g.stroke();
-
-      g.shadowColor = '#f59e0b';
-      g.shadowBlur = 8;
-      g.fillStyle = '#fef08a';
-      g.fillText(subUpper, W / 2, 192);
-    }
-
-    const enter = smooth(localT / 1.0);
-    const out = smooth((dur - localT) / 1.1);
-    const alpha = enter * out;
-    const pulse = beatPulse(t);
-    const cx = W * 0.5, cy = H * 0.135;
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-
-    // Symmetrical Horizontal Equalizer Wings flanking the spinning Vinyl Turntable
-    const wingBars = 22;
-    for (let side = -1; side <= 1; side += 2) {
-      for (let i = 0; i < wingBars; i++) {
-        const u = i / (wingBars - 1);
-        const band = 4 + (i % 14);
-        const spec = Math.max(spectrumAt(t, band), spectrumAt(t, i % 6) * 0.8);
-        const wave = 0.26 + 0.22 * Math.sin(t * 6.4 - i * 0.42);
-        const lvl = Math.max(spec, wave);
-        const barH = (10 + lvl * 46 + pulse * 20) * (1 - u * 0.55);
-        const bx = cx + side * (78 + i * 15);
-        const by = cy + Math.sin(t * 3.8 + i * 0.35) * 4;
-        ctx.strokeStyle = i % 3 === 0 ? '#fef08a' : i % 3 === 1 ? '#f59e0b' : '#fb7185';
-        ctx.lineWidth = 4.2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(bx, by - barH / 2);
-        ctx.lineTo(bx, by + barH / 2);
-        ctx.stroke();
-      }
-    }
-
-    // Spinning Golden Vinyl Record (Đĩa than Nhạc Sống Thôn Quê)
-    const vinylR = 54 + pulse * 8;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(t * 1.65);
-    const vGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, vinylR);
-    vGrad.addColorStop(0, '#f59e0b');
-    vGrad.addColorStop(0.38, '#291d12');
-    vGrad.addColorStop(0.85, '#1c140d');
-    vGrad.addColorStop(1, '#fbbf24');
-    ctx.fillStyle = vGrad;
-    ctx.shadowColor = '#f59e0b';
-    ctx.shadowBlur = 18 + pulse * 14;
-    ctx.beginPath();
-    ctx.arc(0, 0, vinylR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.shadowBlur = 0;
-
-    // Vinyl grooves + golden reflection arcs
-    for (let gr = 26; gr < vinylR - 5; gr += 7) {
-      ctx.strokeStyle = 'rgba(254, 240, 138, 0.38)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.arc(0, 0, gr, 0.2, 1.35);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(0, 0, gr, Math.PI + 0.2, Math.PI + 1.35);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Center Home Icon inside the vinyl
-    ctx.save();
-    ctx.translate(cx, cy);
-    const homeSc = 0.56 + pulse * 0.12;
-    ctx.scale(homeSc, homeSc);
-    ctx.drawImage(musicGlyph('🏡'), -80, -80);
-    ctx.restore();
-
-    // Title & Subtitle Banner in upper sky
-    ctx.save();
-    const titleY = H * 0.295;
-    const bounceOffset = Math.sin(localT * 3.4) * 3.5 - pulse * 5;
-    const titleScale = (0.94 + 0.06 * enter) * (1 + pulse * 0.028);
-    ctx.translate(W / 2, titleY + bounceOffset);
-    ctx.scale(titleScale, titleScale);
-    ctx.drawImage(homecomingArtwork, -W / 2, -120);
-    ctx.restore();
-
-    ctx.restore();
-  }
-
-  function drawHomecomingInstrumental(t) {
-    const effect = data.beatEffect;
-    if (!effect?.enabled) return;
-    const visibility = smooth(instrumentalVisibility(t));
-    const pulse = beatPulse(t);
-
-    ctx.save();
-
-    // 1. Rotating Golden Sunbeams & Beat Halo around the painted setting sun (x=0.692*W, y=0.378*H)
-    const sunX = W * 0.692, sunY = H * 0.378;
-    const sunRays = 12;
-    for (let r = 0; r < sunRays; r++) {
-      const ang = (r / sunRays) * Math.PI * 2 + t * 0.18;
-      const spec = Math.max(spectrumAt(t, r % 12), 0.25);
-      const rayLen = 45 + spec * 65 + pulse * 35;
-      ctx.save();
-      ctx.globalAlpha = (0.16 + 0.18 * pulse) * (0.6 + 0.4 * visibility);
-      ctx.strokeStyle = r % 2 === 0 ? '#fef08a' : '#fb923c';
-      ctx.lineWidth = 3.5;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(sunX + Math.cos(ang) * 24, sunY + Math.sin(ang) * 24);
-      ctx.lineTo(sunX + Math.cos(ang) * (24 + rayLen), sunY + Math.sin(ang) * (24 + rayLen));
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 2. Warm Hearth Glow at the Cottage Windows (x=0.768*W, y=0.515*H) + Musical Chimney Notes
-    const houseX = W * 0.768, houseY = H * 0.515;
-    const hearthR = 38 + pulse * 26 + 8 * Math.sin(t * 4.2);
-    const hearthGrad = ctx.createRadialGradient(houseX, houseY, 2, houseX, houseY, hearthR);
-    hearthGrad.addColorStop(0, `rgba(254, 240, 138, ${0.42 + 0.32 * pulse})`);
-    hearthGrad.addColorStop(0.5, `rgba(245, 158, 11, ${0.22 + 0.18 * pulse})`);
-    hearthGrad.addColorStop(1, 'rgba(245, 158, 11, 0)');
-    ctx.fillStyle = hearthGrad;
-    ctx.beginPath();
-    ctx.arc(houseX, houseY, hearthR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Musical notes rising from the cottage chimney (x=0.793*W, y=0.455*H)
-    const chimX = W * 0.793, chimY = H * 0.455;
-    const chimGlyphs = ['♪', '♫', '✨', '🌸'];
-    for (let c = 0; c < 4; c++) {
-      const prog = (t * 0.28 + c * 0.25) % 1;
-      const nx = chimX + Math.sin(prog * Math.PI * 2.5 + c) * (18 + prog * 28) + prog * 22;
-      const ny = chimY - prog * 135;
-      const nAlpha = Math.sin(prog * Math.PI) * (0.55 + 0.35 * pulse);
-      ctx.save();
-      ctx.globalAlpha = nAlpha;
-      ctx.translate(nx, ny);
-      const nSc = 0.22 + prog * 0.18 + pulse * 0.06;
-      ctx.scale(nSc, nSc);
-      ctx.drawImage(musicGlyph(chimGlyphs[c]), -80, -80);
-      ctx.restore();
-    }
-
-    // 3. Winding Homecoming Road Firefly & Beat-Step Stream from (0.24*W, 0.92*H) to (0.73*W, 0.57*H)
-    const roadSteps = 28;
-    for (let s = 0; s < roadSteps; s++) {
-      const u = ((s / roadSteps) + t * 0.08) % 1;
-      // Cubic Bezier following the dirt road in "Lối Về Nhà Trong Hoàng Hôn.png"
-      const inv = 1 - u;
-      const rx = inv * inv * inv * (W * 0.25) + 3 * inv * inv * u * (W * 0.36) + 3 * inv * u * u * (W * 0.64) + u * u * u * (W * 0.73);
-      const ry = inv * inv * inv * (H * 0.94) + 3 * inv * inv * u * (H * 0.68) + 3 * inv * u * u * (H * 0.62) + u * u * u * (H * 0.56);
-      const spec = Math.max(spectrumAt(t, s % 16), 0.22);
-      const hop = Math.abs(Math.sin(t * 5.2 + s * 0.55)) * (8 + spec * 24 + pulse * 18) * (1 - u * 0.55);
-      const dotR = (2.2 + spec * 3.8 + pulse * 2.4) * (1 - u * 0.5);
-      ctx.globalAlpha = Math.sin(u * Math.PI) * (0.45 + 0.45 * visibility);
-      ctx.fillStyle = s % 3 === 0 ? '#fef08a' : s % 3 === 1 ? '#f59e0b' : '#fb7185';
-      ctx.shadowColor = ctx.fillStyle;
-      ctx.shadowBlur = 10;
-      ctx.beginPath();
-      ctx.arc(rx, ry - hop, dotR, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.shadowBlur = 0;
-
-    // 4. Full Instrumental Solo / Dạo Nhạc Showcase (3D Horizon Wave + Countryside Carousel)
-    if (visibility > 0.02) {
-      const waveX0 = W * 0.10, waveSpan = W * 0.80, waveBaseY = H * 0.84;
-      const waveColors = ['#f59e0b', '#fef08a', '#fb7185'];
-      for (let wl = 0; wl < 3; wl++) {
-        ctx.save();
-        ctx.strokeStyle = waveColors[wl];
-        ctx.shadowColor = waveColors[wl];
-        ctx.shadowBlur = 12;
-        ctx.lineWidth = 3.6 - wl * 0.7;
-        ctx.globalAlpha = visibility * (0.78 - wl * 0.16);
-        ctx.beginPath();
-        for (let k = 0; k <= 72; k++) {
-          const u = k / 72;
-          const taper = Math.sin(u * Math.PI);
-          const spec = Math.max(spectrumAt(t, (k + wl * 6) % 20), 0.24);
-          const wy = waveBaseY + Math.sin(u * Math.PI * 5 - t * 4.6 + wl * 1.1) * (16 + spec * 44 + pulse * 26) * taper;
-          if (k === 0) ctx.moveTo(waveX0, wy);
-          else ctx.lineTo(waveX0 + waveSpan * u, wy);
-        }
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Floating Musical & Homecoming Icons during Instrumental Solo
-      const soloIcons = ['🌸', '🎸', '🏡', '🥁', '🌼'];
-      for (let idx = 0; idx < soloIcons.length; idx++) {
-        ctx.save();
-        ctx.globalAlpha = visibility * 0.90;
-        const ix = W * 0.5 + (idx - 2) * 145;
-        const iy = H * 0.45 + Math.sin(t * 3.2 + idx * 0.9) * 10 - pulse * 14;
-        ctx.translate(ix, iy);
-        ctx.rotate(Math.sin(t * 2.5 + idx) * 0.08);
-        const isc = 0.66 + pulse * 0.16;
-        ctx.scale(isc, isc);
-        ctx.drawImage(musicGlyph(soloIcons[idx]), -80, -80);
-        ctx.restore();
-      }
-    }
-
-    ctx.restore();
-  }
-
-  // 2026-11-18: Khách hàng yêu cầu thêm bài thứ 4 "50 Năm Về Sau (Style Thazh x Đông Remix) - Thiện ND" với ảnh nền "Bầu trời hoàng hôn mây mỏng rực rỡ.png", thiết kế văn bản tựa bài khác hoàn toàn các bài trước và hiệu ứng animation dạo nhạc mới; bổ sung drawTwilightEternalIntro (chữ nghệ thuật Playfair Display Italic mạ gradient Rose-Gold + khung pha lê lục giác câu thơ + dải vô cực ∞ Lissajous 2 sao chổi đuổi nhau) và drawTwilightEternalInstrumental (sóng nhạc gương phản chiếu đối xứng 2 chiều trên chân trời hoàng hôn tím đỏ).
-  function drawTwilightEternalIntro(t, customCfg = null) {
-    const cfg = customCfg || data.intro;
-    if (!cfg?.enabled) return;
-    const isDrop1 = t >= 119.0 && t <= 168.8;
-    const isDrop2 = t >= 316.0 && t <= 382.0;
-    const start = isDrop2 ? 316.0 : isDrop1 ? 119.0 : (Number(cfg.start) || 0);
-    const end = isDrop2 ? 382.0 : isDrop1 ? 168.8 : (Number(cfg.end) || 19.2);
-    if (t < start || t >= end) return;
-    const localT = t - start;
-    const dur = Math.max(1, end - start);
-    const title = String(cfg.title || data.songTitle || '50 Năm Về Sau').trim();
-    const subtitle = String(cfg.subtitle || data.artist || 'Thiện ND · Style Thazh × Đông Remix').trim();
-    const quoteText = String(cfg.subline || 'Tìm được thấy nhau không dễ dàng đâu...').trim();
-    const fontReady = isCanvasFontReady('italic 700 84px "Playfair Display"', title + ' ' + subtitle);
-    const key = JSON.stringify(['twilight-eternal', title, subtitle, quoteText, fontReady]);
-
-    if (!twilightEternalArtwork || key !== twilightEternalKey) {
-      twilightEternalKey = key;
-      if (!fontReady && document.fonts?.load) {
-        document.fonts.load('italic 700 84px "Playfair Display"', title).then(() => { clearAllTextArtworks(); draw(time()); }).catch(() => {});
-      }
-      twilightEternalArtwork = document.createElement('canvas');
-      twilightEternalArtwork.width = W;
-      twilightEternalArtwork.height = 310;
-      const g = twilightEternalArtwork.getContext('2d');
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-
-      // 1. Top spaced artist crest with flanking starlight lines
-      const spacedSub = subtitle.toLocaleUpperCase('vi-VN').split('').join(' ');
-      g.font = '600 16px "Be Vietnam Pro","Segoe UI",sans-serif';
-      const topText = `✦   ${spacedSub}   ✦`;
-      const topW = g.measureText(topText).width;
-      const lineSpan = 130;
-      const gradL = g.createLinearGradient(W / 2 - topW / 2 - lineSpan - 18, 0, W / 2 - topW / 2 - 18, 0);
-      gradL.addColorStop(0, 'rgba(56, 189, 248, 0)');
-      gradL.addColorStop(1, '#fda4af');
-      g.strokeStyle = gradL;
-      g.lineWidth = 1.6;
-      g.beginPath();
-      g.moveTo(W / 2 - topW / 2 - lineSpan - 18, 36);
-      g.lineTo(W / 2 - topW / 2 - 18, 36);
-      g.stroke();
-
-      const gradR = g.createLinearGradient(W / 2 + topW / 2 + 18, 0, W / 2 + topW / 2 + lineSpan + 18, 0);
-      gradR.addColorStop(0, '#fda4af');
-      gradR.addColorStop(1, 'rgba(56, 189, 248, 0)');
-      g.strokeStyle = gradR;
-      g.beginPath();
-      g.moveTo(W / 2 + topW / 2 + 18, 36);
-      g.lineTo(W / 2 + topW / 2 + lineSpan + 18, 36);
-      g.stroke();
-
-      g.shadowColor = 'rgba(0, 0, 0, 0.9)';
-      g.shadowBlur = 10;
-      g.fillStyle = '#fecdd3';
-      g.fillText(topText, W / 2, 36);
-
-      // 2. Editorial Serif Italic Title ("50 Năm Về Sau") with Metallic Rose-Gold & Silver Gradient
-      g.font = 'italic 700 86px "Playfair Display",Georgia,serif';
-      const fitted = Math.min(86, 86 * (W * 0.84) / Math.max(1, g.measureText(title).width));
-      g.font = `italic 700 ${fitted}px "Playfair Display",Georgia,serif`;
-
-      // Deep contrast shadow
-      g.shadowColor = 'rgba(8, 5, 20, 0.95)';
-      g.shadowBlur = 20;
-      g.shadowOffsetY = 5;
-      g.fillStyle = '#090414';
-      g.fillText(title, W / 2, 114);
-
-      // Outer crimson-magenta twilight aura
-      g.shadowColor = '#f43f5e';
-      g.shadowBlur = 32;
-      g.shadowOffsetY = 0;
-      g.fillStyle = '#ffffff';
-      g.fillText(title, W / 2, 114);
-
-      // Metallic Rose-Gold to Starlight Silver vertical gradient fill
-      const titleGrad = g.createLinearGradient(0, 65, 0, 160);
-      titleGrad.addColorStop(0, '#ffffff');
-      titleGrad.addColorStop(0.38, '#fff1f2');
-      titleGrad.addColorStop(0.72, '#fda4af');
-      titleGrad.addColorStop(1, '#fb7185');
-      g.shadowColor = '#38bdf8';
-      g.shadowBlur = 12;
-      g.fillStyle = titleGrad;
-      g.fillText(title, W / 2, 114);
-
-      // Champagne gold fine contour
-      g.shadowBlur = 0;
-      g.strokeStyle = 'rgba(254, 240, 138, 0.65)';
-      g.lineWidth = 1.2;
-      g.strokeText(title, W / 2, 114);
-
-      // 3. Diamond-Tipped Crystal Plaque with Poetic Tagline
-      g.font = 'italic 500 24px "Lora","Be Vietnam Pro",Georgia,serif';
-      const displayQuote = `“ ${quoteText} ”`;
-      const qW = g.measureText(displayQuote).width + 96;
-      const qH = 46;
-      const qX = (W - qW) / 2;
-      const qY = 182;
-      const tip = 22;
-
-      g.shadowColor = 'rgba(0, 0, 0, 0.85)';
-      g.shadowBlur = 14;
-      const plaqueGrad = g.createLinearGradient(qX, qY, qX + qW, qY + qH);
-      plaqueGrad.addColorStop(0, 'rgba(15, 23, 58, 0.78)');
-      plaqueGrad.addColorStop(0.5, 'rgba(76, 17, 56, 0.82)');
-      plaqueGrad.addColorStop(1, 'rgba(15, 23, 58, 0.78)');
-      g.fillStyle = plaqueGrad;
-      g.strokeStyle = '#fda4af';
-      g.lineWidth = 1.8;
-
-      g.beginPath();
-      g.moveTo(qX + tip, qY);
-      g.lineTo(qX + qW - tip, qY);
-      g.lineTo(qX + qW, qY + qH / 2);
-      g.lineTo(qX + qW - tip, qY + qH);
-      g.lineTo(qX + tip, qY + qH);
-      g.lineTo(qX, qY + qH / 2);
-      g.closePath();
-      g.fill();
-      g.stroke();
-
-      g.shadowColor = '#fb7185';
-      g.shadowBlur = 10;
-      g.fillStyle = '#fef08a';
-      g.fillText(displayQuote, W / 2, qY + qH / 2 + 1);
-    }
-
-    // 2026-11-19: Khách hàng phản hồi hiệu ứng bài "50 Năm Về Sau" chưa mượt; trước đó drawTwilightEternalIntro/Instrumental gọi >100 lệnh ctx.shadowBlur mỗi khung hình trong vòng lặp hạt và nhảy đột ngột mirrorY (visibility > 0.4 ? 0.64 : 0.85) gây khựng khung hình và giật thanh sóng, nên thay shadowBlur trong vòng lặp bằng lớp hào quang 2 vòng nhẹ, nội suy mượt mirrorY và làm mượt theo thời gian cho 64 cột sóng gương.
-    const enter = smooth(localT / 1.0);
-    const out = smooth((dur - localT) / 1.1);
-    const alpha = enter * out;
-    const pulse = beatPulse(t);
-    const cx = W * 0.5;
-    const cy = (isDrop1 || isDrop2) ? H * 0.17 : H * 0.135;
-
-    ctx.save();
-    ctx.shadowBlur = 0;
-
-    // 1. Infinity Love Ribbon (∞ Lissajous Figure-8 Spectrum Pearls - zero shadowBlur for 60fps)
-    const infPoints = 52;
-    const infW = 145 + pulse * 14;
-    const infH = 44 + pulse * 6;
-    for (let i = 0; i < infPoints; i++) {
-      const u = (i / infPoints) * Math.PI * 2;
-      const band = i % 18;
-      const spec = Math.max(spectrumAt(t, band), 0.25);
-      const px = cx + Math.sin(u) * infW;
-      const py = cy + Math.sin(u * 2) * (infH + spec * 10);
-      const dotR = 2.0 + spec * 3.4 + pulse * 1.8;
-      const col = i % 3 === 0 ? '#38bdf8' : i % 3 === 1 ? '#fb7185' : '#fef08a';
-      ctx.fillStyle = col;
-      ctx.globalAlpha = alpha * 0.26;
-      ctx.beginPath();
-      ctx.arc(px, py, dotR * 2.1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = alpha * 0.92;
-      ctx.beginPath();
-      ctx.arc(px, py, dotR, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 2. Twin Orbiting Soulmate Comets ("Anh và Em") chasing along the ∞ Infinity Loop
-    const cometColors = ['#38bdf8', '#fb7185'];
-    for (let c = 0; c < 2; c++) {
-      const headPhase = t * 1.65 + c * Math.PI;
-      for (let tail = 0; tail < 14; tail++) {
-        const tu = headPhase - tail * 0.065;
-        const tx = cx + Math.sin(tu) * infW;
-        const ty = cy + Math.sin(tu * 2) * infH;
-        const tRatio = 1 - tail / 14;
-        const r = (tail === 0 ? 5.2 : 4.0 * tRatio) + pulse * 1.4;
-        ctx.fillStyle = cometColors[c];
-        ctx.globalAlpha = alpha * tRatio * 0.28;
-        ctx.beginPath();
-        ctx.arc(tx, ty, r * 2.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = tail === 0 ? '#ffffff' : cometColors[c];
-        ctx.globalAlpha = alpha * tRatio * 0.92;
-        ctx.beginPath();
-        ctx.arc(tx, ty, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // 3. Center 50-Year Astrolabe Clock Ring & Hourglass/Heart Emblem
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(cx, cy);
-    ctx.rotate(t * 0.42);
-    const dialR = 44 + pulse * 6;
-    ctx.strokeStyle = 'rgba(254, 240, 138, 0.65)';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(0, 0, dialR, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let tk = 0; tk < 12; tk++) {
-      const a = (tk / 12) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * (dialR - 5), Math.sin(a) * (dialR - 5));
-      ctx.lineTo(Math.cos(a) * (dialR + 4), Math.sin(a) * (dialR + 4));
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.translate(cx, cy);
-    const emSc = 0.54 + pulse * 0.1;
-    ctx.scale(emSc, emSc);
-    ctx.drawImage(musicGlyph('⏳'), -80, -80);
-    ctx.restore();
-
-    // 4. Render Split-Typography Rose-Gold Title Card
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    const titleY = (isDrop1 || isDrop2) ? H * 0.35 : H * 0.295;
-    const floatY = Math.sin(localT * 2.6) * 3.0 - pulse * 3.5;
-    const titleScale = (0.95 + 0.05 * enter) * (1 + pulse * 0.018);
-    ctx.translate(W / 2, titleY + floatY);
-    ctx.scale(titleScale, titleScale);
-    ctx.drawImage(twilightEternalArtwork, -W / 2, -115);
-    ctx.restore();
-
-    ctx.restore();
-  }
 
   const twilightBarSmooth = new Float32Array(65);
-  function drawTwilightEternalInstrumental(t) {
-    const effect = data.beatEffect;
-    if (!effect?.enabled) return;
-    const visibility = smooth(instrumentalVisibility(t));
-    const pulse = beatPulse(t);
 
-    ctx.save();
-    ctx.shadowBlur = 0;
 
-    // 1. Ambient Twilight Shooting Stars & Rising Love Sparks (lightweight 2-circle halo, zero shadowBlur)
-    const sparkCount = 16;
-    for (let s = 0; s < sparkCount; s++) {
-      const prog = (t * (0.055 + (s % 4) * 0.014) + s * 0.19) % 1;
-      const sx = W * (0.08 + ((s * 0.173) % 0.84)) + Math.sin(prog * Math.PI * 3 + s) * 24;
-      const sy = H * 0.88 - prog * (H * 0.72);
-      const sAlpha = Math.sin(prog * Math.PI) * (0.36 + 0.40 * pulse);
-      const col = s % 3 === 0 ? '#38bdf8' : s % 3 === 1 ? '#fb7185' : '#fef08a';
-      const r = 1.8 + (s % 3) * 1.0 + pulse * 1.4;
-      ctx.fillStyle = col;
-      ctx.globalAlpha = sAlpha * 0.28;
-      ctx.beginPath();
-      ctx.arc(sx, sy, r * 2.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.globalAlpha = sAlpha;
-      ctx.beginPath();
-      ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 2. Dual-Sided Mirrored Horizon Spectrogram with smooth vertical glide & temporal bar damping
-    const mirrorY = H * (0.85 - 0.21 * visibility);
-    const needles = 64;
-    const spanW = W * 0.76;
-    const startX = (W - spanW) / 2;
-    const stepX = spanW / needles;
-
-    for (let i = 0; i <= needles; i++) {
-      const u = i / needles;
-      const centerDist = Math.abs(u - 0.5) * 2;
-      const envelope = Math.cos(centerDist * Math.PI * 0.48);
-      const band = Math.floor(centerDist * 18);
-      const spec = Math.max(spectrumAt(t, band), spectrumAt(t, 6 + (i % 12)) * 0.82);
-      const harmonic = 0.24 + 0.16 * Math.sin(t * 5.2 + i * 0.34) * Math.cos(t * 2.8 - i * 0.22);
-      const targetLvl = Math.max(spec, harmonic);
-      twilightBarSmooth[i] += (targetLvl - twilightBarSmooth[i]) * 0.22;
-      const lvl = twilightBarSmooth[i];
-      const amp = (0.38 + 0.62 * visibility) * effect.amount;
-      const upLen = (8 + lvl * (72 + 48 * pulse) * amp) * envelope;
-      const downLen = upLen * 0.58;
-      const nx = startX + i * stepX;
-
-      const col = i % 3 === 0 ? '#fb7185' : i % 3 === 1 ? '#38bdf8' : '#fef08a';
-      ctx.strokeStyle = col;
-      ctx.lineCap = 'round';
-
-      // Upper sky needle
-      ctx.globalAlpha = (0.38 + 0.56 * visibility) * (0.5 + 0.5 * lvl);
-      ctx.lineWidth = 3.4;
-      ctx.beginPath();
-      ctx.moveTo(nx, mirrorY - 2);
-      ctx.lineTo(nx, mirrorY - 2 - upLen);
-      ctx.stroke();
-
-      // Lower mirror reflection needle
-      ctx.globalAlpha = (0.18 + 0.30 * visibility) * (0.4 + 0.6 * lvl);
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(nx, mirrorY + 2);
-      ctx.lineTo(nx, mirrorY + 2 + downLen);
-      ctx.stroke();
-    }
-
-    // Center glowing horizon laser line
-    const hGrad = ctx.createLinearGradient(startX, 0, startX + spanW, 0);
-    hGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
-    hGrad.addColorStop(0.25, '#38bdf8');
-    hGrad.addColorStop(0.5, '#fef08a');
-    hGrad.addColorStop(0.75, '#fb7185');
-    hGrad.addColorStop(1, 'rgba(251, 113, 133, 0)');
-    ctx.globalAlpha = 0.45 + 0.45 * visibility;
-    ctx.strokeStyle = hGrad;
-    ctx.lineWidth = 2.2 + pulse * 1.3;
-    ctx.beginPath();
-    ctx.moveTo(startX, mirrorY);
-    ctx.lineTo(startX + spanW, mirrorY);
-    ctx.stroke();
-
-    // 3. Full EDM Remix Drop Showcase (Silky 2-pass Aurora Silk Waves, zero shadowBlur)
-    if (visibility > 0.04) {
-      const auroraColors = ['#fb7185', '#38bdf8', '#c084fc'];
-      for (let al = 0; al < 3; al++) {
-        ctx.save();
-        ctx.strokeStyle = auroraColors[al];
-        ctx.beginPath();
-        for (let k = 0; k <= 76; k++) {
-          const u = k / 76;
-          const taper = Math.sin(u * Math.PI);
-          const spec = Math.max(spectrumAt(t, (k + al * 5) % 20), 0.25);
-          const ay = mirrorY + Math.sin(u * Math.PI * 4 + t * 3.9 + al * 1.2) * (16 + spec * 40 + pulse * 20) * taper;
-          if (k === 0) ctx.moveTo(startX, ay);
-          else ctx.lineTo(startX + spanW * u, ay);
-        }
-        ctx.globalAlpha = visibility * (0.22 - al * 0.04);
-        ctx.lineWidth = 8.5 - al * 1.5;
-        ctx.stroke();
-        ctx.globalAlpha = visibility * (0.72 - al * 0.15);
-        ctx.lineWidth = 3.0 - al * 0.5;
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    ctx.restore();
-  }
-
-  function drawNeonIntro(t, intro) {
-    const start = Number(intro.start) || 0;
-    const end = Number(intro.end);
-    if (t < start || t >= end || !(end > start)) return;
-
-    const progress = (t - start) / (end - start);
-    const sweep = smooth((progress - 0.04) / 0.38);
-    const fade = smooth((1 - progress) / 0.24);
-    const credit = smooth((progress - 0.31) / 0.17) * fade;
-    if (sweep <= 0) return;
-
-    const title = String(intro.title || data.songTitle || '').toUpperCase();
-    const artist = String(intro.subtitle || data.artist || '');
-    const y = H * 0.29;
-    const accent = data.accentColor || '#ff52b8';
-
-    ctx.save();
-    ctx.translate(W / 2, y);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = 'italic 800 178px "DM Sans", Arial, sans-serif';
-    const titleWidth = Math.min(W * 0.72, ctx.measureText(title).width);
-    const padding = 36;
-    const left = -titleWidth / 2 - padding;
-    const span = titleWidth + padding * 2;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(left, -145, span * sweep, 285);
-    ctx.clip();
-    ctx.globalAlpha = fade;
-    ctx.strokeStyle = accent;
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 24;
-    ctx.lineWidth = 5;
-    ctx.strokeText(title, 0, 0, W * 0.72);
-    const light = ctx.createLinearGradient(0, -70, 0, 70);
-    light.addColorStop(0, '#fff7f0');
-    light.addColorStop(0.5, '#ffe4fa');
-    light.addColorStop(1, '#ffa0cf');
-    ctx.fillStyle = light;
-    ctx.fillText(title, 0, 0, W * 0.72);
-    ctx.restore();
-
-    const lineHalf = titleWidth * 0.48 * sweep;
-    const trace = ctx.createLinearGradient(-lineHalf, 0, lineHalf, 0);
-    trace.addColorStop(0, 'transparent');
-    trace.addColorStop(0.5, '#ffb3ec');
-    trace.addColorStop(1, 'transparent');
-    ctx.globalAlpha = fade * 0.82;
-    ctx.fillStyle = trace;
-    ctx.shadowColor = accent;
-    ctx.shadowBlur = 14;
-    ctx.fillRect(-lineHalf, 82, lineHalf * 2, 3);
-
-    ctx.shadowBlur = 0;
-    ctx.globalAlpha = credit;
-    ctx.fillStyle = '#fff0fa';
-    ctx.font = '700 27px "DM Sans", Arial, sans-serif';
-    ctx.fillText(artist, 0, 113, W * 0.65);
-    ctx.restore();
-  }
-
-  function drawPercussionIntro(t, intro) {
-    const start = Number(intro.start) || 0;
-    const end = Number(intro.end);
-    if (t < start || t >= end) return;
-
-    const lines = String(intro.title || data.songTitle || '').split('\n');
-    const age = t - start;
-    const opacity = smooth(age / 0.32) * smooth((end - t) / 0.68);
-    const pulse = beatPulse(t);
-    ctx.save();
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '700 114px "Oswald", "Arial Narrow", sans-serif';
-    for (const [index, line] of lines.entries()) {
-      const entry = smooth((t - (intro.lineEntries?.[index] ?? start + index * 0.15)) / 0.36);
-      ctx.globalAlpha = opacity * entry;
-      ctx.fillStyle = index === 0 ? data.textColor : data.accentColor;
-      ctx.fillText(line.toLocaleUpperCase('vi-VN'), W / 2, H * 0.37 + index * 108 + (1 - entry) * 24 - pulse * 2, W * 0.84);
-    }
-    ctx.globalAlpha = opacity * smooth((t - (intro.creditAt ?? start + 0.50)) / 0.40) * 0.8;
-    ctx.fillStyle = data.textColor;
-    ctx.font = '600 29px "Be Vietnam Pro", sans-serif';
-    ctx.fillText(String(intro.subtitle || ''), W / 2, H * 0.37 + (lines.length - 1) * 108 + 81, W * 0.80);
-    ctx.restore();
-  }
-
-  function drawPlainIntro(t, intro) {
-    const start = Number(intro.start) || 0;
-    const end = Number(intro.end) || 5;
-    if (t < start || t >= end) return;
-    const title = String(intro.title || data.songTitle || '').trim();
-    if (!title) return;
-    const [lead, ...headline] = title.split(/\r?\n/u);
-    const appear = smooth((t - start) / 0.55);
-    ctx.save();
-    ctx.globalAlpha = appear * smooth((end - t) / 0.65);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff8f5';
-    ctx.shadowColor = 'rgba(10, 6, 26, 0.58)';
-    ctx.shadowBlur = 10;
-    ctx.shadowOffsetY = 2;
-    if (headline.length) {
-      const centerY = Number.isFinite(intro.centerY) ? clamp(intro.centerY, 0.2, 0.8) : 0.238;
-      ctx.translate(W / 2, H * centerY + 12 * (1 - appear));
-      ctx.shadowColor = 'rgba(10, 6, 26, 0.82)';
-      ctx.shadowBlur = 16;
-      ctx.shadowOffsetY = 4;
-      ctx.font = `500 40px "Studio Oswald", ${fontFamily()}`;
-      ctx.letterSpacing = '10px';
-      ctx.fillStyle = '#ffddc9';
-      ctx.fillText(lead, 0, -132, W * 0.80);
-
-      ctx.font = `700 126px "Studio Oswald", ${fontFamily()}`;
-      ctx.letterSpacing = '4px';
-      const ink = ctx.createLinearGradient(0, -58, 0, 58);
-      ink.addColorStop(0, '#fff9f0');
-      ink.addColorStop(1, '#ffd2ac');
-      ctx.fillStyle = ink;
-      ctx.fillText(headline.join(' '), 0, 0, W * 0.84);
-    } else {
-      ctx.font = `700 82px ${fontFamily()}`;
-      ctx.fillText(lead, W / 2, H * 0.205, W * 0.80);
-    }
-    ctx.restore();
-  }
-
-  function drawIntro(t) {
-    if (data.remixDynamics?.enabled) { RemixDynamics.title(ctx, data, t); return; }
-    const intro=data.intro;
-    if (intro?.enabled) {
-      if(intro.style==='gradient-title') SongPulse.title(ctx, data, t, fontFamily());
-      else if(intro.style==='city-vocal') CityVocal.title(ctx, data, t, fontFamily());
-      else if(intro.style==='plain-title') drawPlainIntro(t, intro);
-      else if(intro.style==='neon') drawNeonIntro(t, intro);
-      else if(intro.style==='percussion') drawPercussionIntro(t, intro);
-      else if(intro.style==='ballad') drawBalladIntro(t);
-      else if(intro.style==='storybook') drawStorybookIntro(t);
-      else if(intro.style==='sunset-remix') drawSunsetRemixIntro(t, intro);
-      else if(intro.style==='homecoming-remix') drawHomecomingIntro(t, intro);
-      else if(intro.style==='twilight-eternal') drawTwilightEternalIntro(t, intro);
-      else drawRemixIntro(t);
-    }
-    if (data.secondIntro?.enabled) {
-      drawSunsetRemixIntro(t, data.secondIntro);
-    }
-  }
-
-  function drawBalladInterlude(t) {
-    const titleEnd=data.intro?.enabled ? (Number(data.intro.titleEnd)||15.5) : 0;
-    const alpha=smooth(instrumentalVisibility(t))*smooth((t-titleEnd-.6)/1.1);
-    if(alpha<.005)return;
-    const energy=data.beatEffect?.enabled ? spectrumAt(t,3) : 0;
-    const x0=W*.19, span=W*.62, cy=H*.58;
-    ctx.save();
-    const breath=NebulaMotion.beatBreath(data.beatEffect,t);
-    const pulse = beatPulse(t);
-    const glyphs=['✨','𝄞','💍','♫','✨'];
-    for(let i=0;i<glyphs.length;i++){
-      ctx.save();
-      ctx.globalAlpha=alpha*.88;
-      ctx.translate(W*.5+(i-2)*135,H*.33+Math.sin(t*.9+i*.8)*5);
-      ctx.rotate(Math.sin(t*.6+i)*.025);
-      const scale=.78+breath*.06+pulse*.04;
-      ctx.scale(scale,scale);
-      ctx.drawImage(musicGlyph(glyphs[i]),-60,-60);
-      ctx.restore();
-    }
-
-    // 2026-11-15: Khách hàng phản hồi chữ "gian tấu" không phù hợp với không khí bài hát đám cưới; trước đó drawBalladInterlude hiển thị chữ "♪ GIAN TẤU · VÁY CƯỚI ♪" gây cứng nhắc, nên loại bỏ hoàn toàn khối text này, chỉ giữ dải sóng ánh sáng và nốt nhạc/ánh sao lơ lửng tinh tế.
-    const colors=['#a5dfff','#ddc8fa','#e3f4ff'];
-    for(let layer=0;layer<3;layer++){
-      const gradient=ctx.createLinearGradient(x0,0,x0+span,0);
-      gradient.addColorStop(0,'rgba(160,210,255,0)');
-      gradient.addColorStop(.24,colors[layer]);
-      gradient.addColorStop(.76,colors[layer]);
-      gradient.addColorStop(1,'rgba(160,210,255,0)');
-      ctx.globalAlpha=alpha*(.54-layer*.12);
-      ctx.strokeStyle=gradient;ctx.lineWidth=3-layer*.55;
-      ctx.shadowColor=colors[layer];ctx.shadowBlur=10;
-      ctx.beginPath();
-      for(let i=0;i<=90;i++){
-        const u=i/90, taper=Math.sin(u*Math.PI);
-        const wave=Math.sin(u*Math.PI*3+t*.85+layer*.9);
-        const y=cy+(wave*(22+energy*22)+Math.sin(u*9-t*.43)*8+layer*7)*taper;
-        if(i)ctx.lineTo(x0+span*u,y);else ctx.moveTo(x0,y);
-      }
-      ctx.stroke();
-    }
-    ctx.shadowBlur=0;
-    for(let i=0;i<12;i++){
-      const u=mod(t*.038+i*.083,1), pulse=Math.sin(u*Math.PI);
-      ctx.globalAlpha=alpha*pulse*.65;ctx.fillStyle=i%2?'#e5d7fa':'#c7ecff';
-      const x=x0+span*u, y=cy+Math.sin(u*Math.PI*3+t*.85)*27;
-      ctx.beginPath();ctx.arc(x,y,1.4+1.5*particles[i].z,0,Math.PI*2);ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  function drawPercussionInstrumental(t) {
-    if (!data.beatEffect?.spectrum) return;
-    const visibility = smooth(instrumentalVisibility(t));
-    if (visibility < 0.004) return;
-
-    const pulse = beatPulse(t);
-    const titleEnd = Number(data.intro?.end) || 0;
-    const isOpening = data.intro?.enabled && t < (sortedLyrics()[0]?.start ?? 0);
-    const build = isOpening ? smooth((t - titleEnd + 2) / 6) : 1;
-    const bass = (spectrumAt(t, 0) + spectrumAt(t, 1)) / 2;
-    const guitar = (spectrumAt(t, 4) + spectrumAt(t, 5) + spectrumAt(t, 6)) / 3;
-    const energy = 0.55 * bass + 0.45 * guitar;
-    const centerY = H * (0.76 - 0.16 * build);
-    ctx.save();
-
-    // Move the light up from the mortar as the instrumental opens up.
-    const haze = ctx.createRadialGradient(W / 2, centerY, 30, W / 2, centerY, W * 0.46);
-    haze.addColorStop(0, 'rgba(255, 119, 51, .25)');
-    haze.addColorStop(0.44, 'rgba(151, 45, 37, .14)');
-    haze.addColorStop(1, 'rgba(65, 31, 46, 0)');
-    ctx.globalAlpha = visibility * (0.18 + 0.56 * build) * (0.42 + 0.4 * energy + 0.18 * pulse);
-    ctx.fillStyle = haze;
-    ctx.fillRect(0, H * 0.19, W, H * 0.76);
-
-    const span = W * (0.58 + 0.26 * build);
-    const left = (W - span) / 2;
-    const colors = ['#f98455', '#ffcf83', '#dc7e77'];
-    for (let layer = 0; layer < 3; layer++) {
-      const band = spectrumAt(t, layer ? 3 + layer : 1);
-      const reach = (18 + 67 * build) * (0.20 + 0.61 * band + 0.19 * pulse);
-      ctx.globalAlpha = visibility * (0.13 + 0.29 * build) * (1 - layer * 0.15);
-      ctx.lineWidth = layer === 1 ? 2.4 : 1.3;
-      ctx.strokeStyle = colors[layer];
-      ctx.beginPath();
-      for (let i = 0; i <= 80; i++) {
-        const u = i / 80;
-        const envelope = Math.sin(Math.PI * u) ** 1.55;
-        const signal = Math.sin(u * 12.5 - t * (2.3 + layer * 0.56) + layer * 1.55);
-        const modulation = Math.sin(u * 24 + t * 1.25 + layer * 0.8) * 0.22;
-        const y = centerY + layer * 18 + (signal + modulation) * reach * envelope;
-        if (i === 0) ctx.moveTo(left, y);
-        else ctx.lineTo(left + span * u, y);
-      }
-      ctx.stroke();
-    }
-
-    const floor = H * 0.89;
-    for (let i = 0; i < 26; i++) {
-      const u = i / 25;
-      const band = (i < 13 ? i : 25 - i) % 9;
-      const power = spectrumAt(t, band);
-      const height = (9 + 78 * build) * power ** 1.8 * Math.sin(Math.PI * u) + 3;
-      ctx.globalAlpha = visibility * (0.10 + power * 0.34) * (0.25 + 0.75 * build);
-      ctx.fillStyle = colors[i % colors.length];
-      ctx.fillRect(left + span * u, floor - height, 3, height);
-    }
-    ctx.restore();
-  }
 
   let instrumentalDancerAtlases = new Map();
 
-  async function loadInstrumentalDancers(config) {
-    const previous = instrumentalDancerAtlases;
-    const atlases = new Map();
-    instrumentalDancerAtlases = atlases;
-    const variants = [config, config?.interlude].filter(variant => variant?.src);
-    await Promise.all(variants.map(async variant => {
-      const url = new URL(variant.src, location.href);
-      if (url.origin !== location.origin) throw new Error('invalid dancer source');
-      const { fps, columns, frameWidth, frameHeight, frameCount, frameEndsMs } = variant;
-      const validTiming = frameEndsMs
-        ? frameEndsMs.length === frameCount && frameEndsMs.every((end, i) =>
-          Number.isInteger(end) && end > (frameEndsMs[i - 1] ?? 0))
-        : Number.isFinite(fps) && fps > 0;
-      if (![columns, frameWidth, frameHeight, frameCount].every(value => Number.isInteger(value) && value > 0)
-        || !validTiming) throw new Error('invalid dancer atlas layout');
 
-      let image = previous.get(variant.src);
-      if (!image) {
-        image = new Image();
-        image.src = url.href;
-        await image.decode();
-      }
-      if (image.naturalWidth !== columns * frameWidth
-        || image.naturalHeight < Math.ceil(frameCount / columns) * frameHeight) throw new Error('invalid dancer atlas dimensions');
-      atlases.set(variant.src, image);
-    }));
-  }
 
-  function drawInstrumentalDancers(t, baseline, opacity) {
-    if (opacity < 0.004) return;
-    const dancers = data.instrumentalDancers;
-    const interlude = dancers.interlude;
-    const config = interlude && t >= interlude.start && t < interlude.end ? interlude : dancers;
-    const image = instrumentalDancerAtlases.get(config.src);
-    if (!image) return;
-
-    const { fps, columns, frameWidth, frameHeight, frameCount, frameEndsMs } = config;
-    const localTime = Math.max(0, t - (config.start ?? 0));
-    const elapsedMs = frameEndsMs ? Math.floor(localTime * 1000 + 0.000001) % frameEndsMs.at(-1) : 0;
-    const frame = frameEndsMs
-      ? frameEndsMs.findIndex(end => end > elapsedMs)
-      : Math.floor(localTime * fps) % frameCount;
-    const sourceX = (frame % columns) * frameWidth;
-    const sourceY = Math.floor(frame / columns) * frameHeight;
-    const height = config.height ?? 220;
-    const width = height * frameWidth / frameHeight;
-    const y = baseline - height * 0.56;
-    ctx.save();
-    ctx.globalAlpha = opacity;
-    for (const offset of [-166, 0, 166]) {
-      ctx.drawImage(image, sourceX, sourceY, frameWidth, frameHeight,
-        W / 2 + offset - width / 2, y, width, height);
-    }
-    ctx.restore();
-  }
-
-  function drawInstrumentalHeadphones(y, opacity, strength) {
-    if (opacity < 0.004) return;
-    ctx.save();
-    ctx.translate(W / 2, y);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    const halo = ctx.createRadialGradient(0, 0, 8, 0, 0, 118);
-    halo.addColorStop(0, 'rgba(19, 134, 255, 0.27)');
-    halo.addColorStop(1, 'rgba(19, 134, 255, 0)');
-    ctx.globalAlpha = opacity * (0.48 + strength * 0.52);
-    ctx.globalCompositeOperation = 'screen';
-    ctx.fillStyle = halo;
-    ctx.fillRect(-118, -118, 236, 236);
-    ctx.globalCompositeOperation = 'source-over';
-
-    const metal = ctx.createLinearGradient(0, -106, 0, 42);
-    metal.addColorStop(0, '#f1f8ff');
-    metal.addColorStop(0.52, '#c0d1eb');
-    metal.addColorStop(1, '#7388b4');
-    ctx.globalAlpha = opacity;
-    ctx.beginPath();
-    ctx.moveTo(-91, 9);
-    ctx.bezierCurveTo(-91, -47, -58, -107, 0, -107);
-    ctx.bezierCurveTo(58, -107, 91, -47, 91, 9);
-    ctx.strokeStyle = '#122042';
-    ctx.lineWidth = 12;
-    ctx.stroke();
-    ctx.strokeStyle = metal;
-    ctx.lineWidth = 6.5;
-    ctx.stroke();
-
-    for (const side of [-1, 1]) {
-      ctx.save();
-      ctx.translate(side * 90, 9);
-      ctx.rotate(side * 0.23);
-      ctx.fillStyle = '#142449';
-      ctx.beginPath();
-      ctx.roundRect(-17, -32, 34, 64, 12);
-      ctx.fill();
-      ctx.fillStyle = metal;
-      ctx.beginPath();
-      ctx.roundRect(-14 + side * 3, -28, 28, 56, 10);
-      ctx.fill();
-      ctx.fillStyle = '#245080';
-      ctx.beginPath();
-      ctx.roundRect(-2 - side * 8, -23, 4, 46, 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    const beat = [
-      [-66, 0], [-46, 0], [-37, -8], [-30, 5], [-23, 0], [-15, 0],
-      [-3, -36], [5, 33], [17, -16], [27, 0], [38, 0], [46, -6], [52, 0], [66, 0]
-    ];
-    const amplitude = 0.78 + 0.45 * strength;
-    ctx.beginPath();
-    for (const [index, [x, offset]] of beat.entries()) {
-      if (index === 0) ctx.moveTo(x, offset * amplitude);
-      else ctx.lineTo(x, offset * amplitude);
-    }
-    ctx.globalCompositeOperation = 'screen';
-    ctx.globalAlpha = opacity * (0.17 + strength * 0.20);
-    ctx.lineWidth = 13;
-    ctx.strokeStyle = '#2498ff';
-    ctx.stroke();
-    ctx.globalAlpha = opacity * (0.47 + strength * 0.31);
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = '#21c9ff';
-    ctx.stroke();
-    ctx.globalAlpha = opacity;
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#d9f9ff';
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  function drawInstrumentalWaves(t) {
-    const visibility = smooth(instrumentalVisibility(t, NebulaMotion.fallLead, NebulaMotion.dustTail, 0.54));
-    if (!data.beatEffect?.enabled || visibility < 0.004) return;
-    const bass = (spectrumAt(t, 0) + spectrumAt(t, 1) + spectrumAt(t, 2)) / 3;
-    const pulse = beatPulse(t);
-    const intro = data.intro;
-    const introEnd = Number(intro?.end) || 5;
-    const title = intro?.enabled
-      ? smooth((t - (Number(intro.start) || 0)) / 0.55) * smooth((introEnd - t) / 0.65)
-      : 0;
-    const centerOpacity = (intro?.enabled ? smooth((t - introEnd) / 0.45) : 1) * visibility;
-    const dancers = data.instrumentalDancers;
-    const outer = W * 0.045;
-    const openSpan = dancers ? 0.291 : 0.36;
-    const span = W * (openSpan + (0.20 - openSpan) * title);
-    const baseline = H * 0.55;
-    const bars = 25;
-
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.globalCompositeOperation = 'screen';
-    const light = ctx.createLinearGradient(0, baseline - 74, 0, baseline + 74);
-    light.addColorStop(0, '#1670da');
-    light.addColorStop(0.39, '#45caff');
-    light.addColorStop(0.50, '#c3f2ff');
-    light.addColorStop(0.61, '#45caff');
-    light.addColorStop(1, '#1670da');
-    ctx.strokeStyle = light;
-    for (let i = 0; i < bars; i++) {
-      const u = i / (bars - 1);
-      const edge = (0.18 + 0.82 * Math.sin(Math.PI * u) ** 0.7);
-      const cluster = Math.sin(Math.PI * ((i % 8) / 8)) ** 1.6;
-      const band = 1 + (i * 3) % 15;
-      const power = 0.56 * spectrumAt(t, band) + 0.27 * bass + 0.17 * pulse;
-      const reach = 2 + edge * (3 + 50 * cluster) * (0.42 + 0.99 * power);
-      const x = outer + span * u;
-      const lineWidth = 3.1 + 2.9 * cluster;
-      ctx.beginPath();
-      ctx.moveTo(x, baseline - reach);
-      ctx.lineTo(x, baseline + reach);
-      ctx.moveTo(W - x, baseline - reach);
-      ctx.lineTo(W - x, baseline + reach);
-      ctx.globalAlpha = visibility * (0.11 + 0.15 * power);
-      ctx.lineWidth = lineWidth + 8;
-      ctx.stroke();
-      ctx.globalAlpha = visibility * (0.63 + 0.32 * power);
-      ctx.lineWidth = lineWidth;
-      ctx.stroke();
-    }
-    ctx.restore();
-    if (dancers) drawInstrumentalDancers(t, baseline, centerOpacity);
-    else drawInstrumentalHeadphones(baseline, centerOpacity, clamp(0.42 * bass + 1.3 * pulse, 0, 1));
-  }
-
-  function drawInstrumental(t) {
-    if (data.instrumentalVisuals === 'waves') {
-      drawInstrumentalWaves(t);
-      return;
-    }
-    if (data.motionTheme === 'percussion') {
-      drawPercussionInstrumental(t);
-      return;
-    }
-    if(data.motionTheme==='ballad'){drawBalladInterlude(t);return;}
-    if(data.intro?.style==='homecoming-remix'){drawHomecomingInstrumental(t);return;}
-    if(data.intro?.style==='twilight-eternal'){drawTwilightEternalInstrumental(t);return;}
-    const effect=data.beatEffect;
-    if (!effect?.enabled) return;
-    const visibility=smooth(instrumentalVisibility(t));
-    const pulse=beatPulse(t);
-    const {r,g,b}=hexToRgb(data.accentColor || '#38bdf8');
-    const centerY=H*(data.intro?.style==='storybook' ? .91 : .89-.12*visibility);
-    ctx.save();
-    const bars=56, step=W*.62/bars;
-    for(let i=0;i<bars;i++){
-      const band=Math.abs(i-(bars-1)/2);
-      const rawLevel=Math.max(spectrumAt(t,Math.floor(band)), spectrumAt(t, 6 + (i % 10)) * 0.75);
-      const carrier=0.20 + 0.16 * Math.sin(t * 6.2 + i * 0.38) * Math.cos(t * 3.4 - i * 0.22);
-      const level=Math.max(rawLevel, carrier);
-      const amplitude=(.35+.65*visibility)*effect.amount;
-      const height=6+level*(78+58*pulse)*amplitude;
-      const x=W*.19+(i+.5)*step;
-      ctx.globalAlpha=(.32+.56*visibility)*(.48+.52*level);
-      ctx.fillStyle=i%3===0?'#fef08a':i%3===1?`rgb(${r},${g},${b})`:'#f472b6';
-      ctx.beginPath();ctx.roundRect(x-3,centerY-height/2,5.5,height,3);ctx.fill();
-    }
-    if(visibility>.02 && data.intro?.style!=='storybook'){
-      const beats=effect.beats;
-      for(let i=beats.length-1;i>=0;i--){
-        const age=t-beats[i].time;
-        if(age<0)continue;if(age>1.1)break;if(i%2)continue;
-        const p=age/1.1;ctx.globalAlpha=visibility*(1-p)*.28*effect.amount;
-        ctx.strokeStyle=i%4===0?'#fbbf24':(data.accentColor || '#38bdf8');ctx.lineWidth=2.2;ctx.beginPath();
-        ctx.ellipse(W/2,centerY,70+p*380,14+p*72,0,0,Math.PI*2);ctx.stroke();
-      }
-      const introEnd=Math.min(Number(data.intro?.end)||0,(sortedLyrics()[0]?.start||0)-0.4);
-      const inIntro = data.intro?.enabled && t < introEnd;
-      const x0=W*.16, span=W*.68, waveY=inIntro ? H*.68 : H*.50;
-      const ribbonColors=['#fb923c','#38bdf8','#f472b6'];
-      for(let layer=0;layer<3;layer++){
-        ctx.save();
-        ctx.strokeStyle=ribbonColors[layer];
-        ctx.beginPath();
-        for(let k=0;k<=64;k++){
-          const u=k/64, taper=Math.sin(u*Math.PI);
-          const spec=Math.max(spectrumAt(t, (k+layer*5)%18), 0.25);
-          const y=waveY + (Math.sin(u*Math.PI*4 + t*3.8 + layer*1.1)*(22 + spec*36 + pulse*22))*taper;
-          if(k===0) ctx.moveTo(x0,y); else ctx.lineTo(x0+span*u,y);
-        }
-        ctx.globalAlpha=visibility*(0.22-layer*0.04);
-        ctx.lineWidth=8-layer*1.5;
-        ctx.stroke();
-        ctx.globalAlpha=visibility*(0.68-layer*0.14);
-        ctx.lineWidth=3.0-layer*0.5;
-        ctx.stroke();
-        ctx.restore();
-      }
-      if(!inIntro){
-        const notes=['🎵','🎧','✨','🎶'];
-        for(let n=0;n<notes.length;n++){
-          ctx.save();
-          ctx.globalAlpha=visibility*0.85;
-          const nx=W*0.5 + (n-1.5)*155;
-          const ny=H*0.36 + Math.sin(t*2.4+n)*8 - pulse*10;
-          ctx.translate(nx,ny);
-          const sc=0.68 + pulse*0.14;
-          ctx.scale(sc,sc);
-          ctx.drawImage(musicGlyph(notes[n]),-80,-80);
-          ctx.restore();
-        }
-      }
-    }
-    ctx.restore();
-  }
 
   function projectTextOverlays() {
     const keys = ['id', 'type', 'name', 'text', 'font', 'textColor', 'glowColor',
@@ -3866,258 +1681,10 @@
 
   const PERCUSSION_EXIT_TAIL = 0.11;
 
-  function percussionStitchProgress(words, t) {
-    const index = words.findIndex(word => t < word.end);
-    if (index < 0) return words.length;
-    const { start, end } = words[index];
-    return index + clamp((t - start) / (end - start), 0, 1);
-  }
 
-  function drawPercussionStitch(width, size, stitch, opacity, accent) {
-    const { count, progress } = stitch;
-    if (progress <= 0) return;
-    const span = width + size * 0.42;
-    const left = -span / 2;
-    const pitch = span / count;
-    const amplitude = size * (accent ? 0.91 : 0.84);
-    const positionY = step => -amplitude * Math.sin(step * Math.PI * 2);
-    const samples = Math.min(160, Math.ceil(progress * 26));
-    const tipX = left + progress * pitch;
-    const tipY = positionY(progress);
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    ctx.beginPath();
-    ctx.moveTo(left, 0);
-    for (let i = 1; i <= samples; i++) {
-      const step = progress * i / samples;
-      ctx.lineTo(left + step * pitch, positionY(step));
-    }
-
-    ctx.globalAlpha = opacity * 0.18;
-    ctx.lineWidth = Math.max(3, size * 0.072);
-    ctx.strokeStyle = '#ee9e59';
-    ctx.stroke();
-
-    const ink = ctx.createLinearGradient(left, 0, tipX, 0);
-    ink.addColorStop(0, '#c79554');
-    ink.addColorStop(0.78, '#eabe77');
-    ink.addColorStop(1, '#fff0bd');
-    ctx.strokeStyle = ink;
-    ctx.globalAlpha = opacity * 0.88;
-    ctx.lineWidth = Math.max(1.3, size * 0.026);
-    ctx.stroke();
-
-    if (progress < count) {
-      ctx.globalAlpha = opacity * 0.96;
-      ctx.fillStyle = '#fff5cf';
-      ctx.beginPath();
-      ctx.arc(tipX, tipY, Math.max(1.5, size * 0.031), 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  function drawPercussionTextPart(text, x, y, size, age, remaining, style, options = {}) {
-    if (age < 0) return;
-    const chant = style === 'chant';
-    const { horizontal = 0, drive = 0, accent = false, untilNext = Infinity, emoji = '', stitch } = options;
-    const entryTime = chant ? 0.22 - 0.075 * drive : 0.39;
-    const entry = smooth(age / entryTime);
-    const arrival = smooth(age / (chant ? 0.10 - 0.032 * drive : 0.23));
-    const emphasis = arrival * smooth(untilNext / 0.18);
-    const exit = smooth((remaining + PERCUSSION_EXIT_TAIL) / (chant ? 0.19 : 0.34));
-    const impact = smooth(age / 0.10) * (1 - smooth((age - 0.1) / 0.27));
-    const opacity = arrival * exit * (chant ? 0.75 + 0.25 * emphasis : 1);
-    if (opacity < 0.002) return;
-
-    ctx.save();
-    if (accent && age < 0.44) {
-      const spread = smooth(age / 0.44);
-      const radius = 82 + 250 * spread;
-      ctx.globalAlpha = arrival * exit * (1 - spread) * 0.33;
-      ctx.strokeStyle = '#ffdc8c';
-      ctx.lineWidth = 1 + 2 * (1 - spread);
-      ctx.beginPath();
-      ctx.ellipse(x, y + size * 0.57, radius, 14 + 24 * spread, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.globalAlpha = opacity;
-    const entryDistance = chant ? 34 + 62 * drive : style === 'cradle' || style === 'moon' ? 26 : 44;
-    const reboundTime = Math.max(0, age - entryTime * 0.55);
-    const rebound = chant ? Math.sin(reboundTime * 21) * Math.exp(-reboundTime * 13) * drive : 0;
-    const distance = entryDistance * (1 - entry) - 11 * rebound;
-    ctx.translate(x - horizontal * distance, y - (horizontal ? 0 : distance) + 7 * (1 - exit));
-    const zoom = 1 - (0.032 + 0.035 * drive) * (1 - entry) + impact * (chant ? 0.032 + 0.09 * drive : 0.017);
-    ctx.scale(zoom * (1 + 0.048 * rebound), zoom * (1 - 0.055 * rebound));
-    ctx.font = `${fontWeight()} ${size}px ${fontFamily()}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const width = ctx.measureText(text).width;
-    const shadowOpen = 1 - smooth(age / (chant ? 0.56 + 0.18 * drive : 0.94));
-    const shadowLength = (chant ? 88 + 47 * drive : 128) * shadowOpen + size * 0.055;
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(1, size * 0.03);
-    ctx.strokeStyle = '#ffe2a0';
-    for (let layer = 8; layer >= 1; layer--) {
-      const depth = layer / 8;
-      ctx.globalAlpha = opacity * (0.23 - depth * 0.17) * (0.32 + 0.68 * shadowOpen);
-      ctx.strokeText(text, -horizontal * depth * shadowLength, horizontal ? 0 : -depth * shadowLength);
-    }
-
-    if (stitch) drawPercussionStitch(width, size, stitch, opacity, accent);
-    ctx.globalAlpha = opacity;
-    ctx.strokeStyle = 'rgba(13, 8, 19, 0.86)';
-    ctx.lineWidth = Math.max(2, size * 0.028);
-    ctx.strokeText(text, 0, 0);
-    const fill = ctx.createLinearGradient(-width / 2, 0, width / 2, 0);
-    fill.addColorStop(0, '#ffffff');
-    fill.addColorStop(0.52, '#fffaf0');
-    fill.addColorStop(1, accent ? '#ffd588' : '#ffe6aa');
-    ctx.fillStyle = fill;
-    ctx.fillText(text, 0, 0);
-
-    if (emoji) {
-      const fade = smooth((age - 0.14) / 0.37);
-      ctx.globalAlpha = opacity * fade;
-      ctx.font = `${size * 0.47}px "Segoe UI Emoji", sans-serif`;
-      ctx.fillText(emoji, width / 2 + size * 0.50, (1 - fade) * 7);
-    }
-    ctx.restore();
-  }
-
-  function drawPercussionTypography(sorted, t) {
-    const cue = sorted.findLast(seg => seg.start <= t);
-    if (!cue || t >= cue.end + PERCUSSION_EXIT_TAIL) return;
-
-    const layout = data.kineticLyrics[cue.id];
-    const words = NebulaMotion.textAndIcons(cue.text).text.split(/\s+/u).filter(Boolean);
-    if (!words.length) return;
-    const duration = cue.end - cue.start;
-    const current = t - cue.start;
-    const fontSize = clamp(Number(data.fontSize) || 69, 28, 130);
-    const centerY = H * (data.position === 'upper' ? 0.34 : data.position === 'lower' ? 0.61 : 0.47);
-    const matches = layout?.text === cue.text && (layout.style === 'chant'
-      ? Array.isArray(layout.hits) && layout.hits.length === words.length
-      : Array.isArray(layout.breaks) && Array.isArray(layout.offsets));
-    const style = matches && percussionTextStyles.has(layout.style) ? layout.style : 'impact';
-    const label = text => data.font === 'oswald' ? text.toLocaleUpperCase('vi-VN') : text;
-    const timed = cue.words?.length === words.length && cue.words.every((word, i) =>
-      word.word === words[i] && Number.isFinite(word.start) && word.end > word.start);
-    const marks = timed ? cue.words : null;
-
-    if (style === 'chant') {
-      const hits = marks ? marks.map(word => word.start - cue.start) : layout.hits.map(offset => offset * duration);
-      const index = hits.findLastIndex(hit => hit <= current + 0.00001);
-      if (index < 0) return;
-      const next = hits[index + 1];
-      const untilNext = (next ?? duration) - current;
-      const age = Math.max(0, current - hits[index]);
-      const before = hits[index] - (hits[index - 1] ?? hits[index] - 0.58);
-      const after = (next ?? duration) - hits[index];
-      const density = clamp((0.57 - Math.min(before, after)) / 0.38, 0, 1);
-      const accent = next === undefined && hits.length >= 4;
-      const opening = /^cắc/iu.test(words[index]);
-      const drive = clamp(0.21 + density * 0.58 + (opening ? 0.11 : 0) + (accent ? 0.24 : 0), 0, 1);
-      const horizontal = accent ? 0 : opening || index % 3 === 2 ? 1 : index % 3 === 1 ? -1 : 0;
-      const remaining = Math.min(untilNext, next !== undefined ? 0.62 - age : untilNext) - (next !== undefined ? PERCUSSION_EXIT_TAIL : 0);
-      drawPercussionTextPart(label(words[index]), W / 2, centerY, fontSize * (accent ? 1.46 : 1.18),
-        age + 0.045, remaining, style, { horizontal, drive, accent, untilNext });
-      return;
-    }
-
-    const breaks = matches ? layout.breaks : [Math.ceil(words.length / 2)];
-    const ends = [...breaks, words.length];
-    const offsets = matches ? layout.offsets : [0, 0.36];
-    const parts = ends.map((end, i) => {
-      const from = ends[i - 1] || 0;
-      return {
-        text: label(words.slice(from, end).join(' ')),
-        count: end - from,
-        marks: marks?.slice(from, end),
-        start: marks?.[from]?.start ?? cue.start + (offsets[i] || 0) * duration
-      };
-    }).filter(part => part.text);
-    const index = parts.findLastIndex(part => part.start <= t + 0.00001);
-    if (index < 0) return;
-
-    const primary = index === parts.length - 1;
-    const part = parts[index];
-    const requestedSize = fontSize * (primary ? 1.24 : 1.0);
-    const emoji = primary && matches ? layout.emoji || '' : '';
-    ctx.save();
-    ctx.font = `${fontWeight()} ${requestedSize}px ${fontFamily()}`;
-    const measured = ctx.measureText(part.text).width;
-    ctx.restore();
-    const size = requestedSize * Math.min(1, W * (emoji ? 0.72 : 0.78) / Math.max(1, measured));
-    const next = parts[index + 1];
-    const remaining = (next ? next.start - PERCUSSION_EXIT_TAIL : cue.end) - t;
-    const horizontal = style === 'impact' ? (primary ? -1 : 1) : style === 'fire' && !primary ? 1 : 0;
-    const age = Math.max(0, t - part.start);
-    const progress = part.marks?.length
-      ? percussionStitchProgress(part.marks, t)
-      : part.count * clamp(age / Math.max(0.04, (next?.start ?? cue.end) - part.start), 0, 1);
-    const stitch = part.count > 1 ? { count: part.count, progress } : null;
-    drawPercussionTextPart(part.text, W / 2, centerY, size, age, remaining, style, { horizontal, emoji, stitch });
-  }
 
   function drawWords(t) {
-    if (data.remixDynamics?.enabled) { RemixDynamics.lyrics(ctx, data, t); return; }
-    if (data.speakerLyrics?.enabled) {
-      SpeakerLyrics.draw(ctx, data, t, fontFamily());
-      return;
-    }
-    if (data.motionTheme === 'telegram-dust') {
-      if (data.splitFallLyrics?.enabled) {
-        TelegramDust.drawTitle(ctx, data, t, fontFamily());
-        SplitFallLyrics.draw(ctx, data, t, fontFamily());
-        return;
-      }
-      if (data.ufoLyrics?.enabled) {
-        TelegramDust.drawTitle(ctx, data, t, fontFamily());
-        UfoLyrics.draw(ctx, data, t, fontFamily());
-        return;
-      }
-      TelegramDust.draw(ctx, data, t, fontFamily());
-      return;
-    }
-    if (data.motionTheme === 'sky-dissolve') {
-      SkyLyrics.draw(ctx, data, t, fontFamily());
-      return;
-    }
-    if (data.motionTheme === 'stone-shatter') {
-      StoneShatter.lyrics(ctx, data, t, fontFamily());
-      return;
-    }
-    if (data.motionTheme === 'city-vocal' && data.lyricMode === 'bounce') {
-      CityVocal.lyrics(ctx, data, t, fontFamily());
-      return;
-    }
     const sorted = sortedLyrics();
-    // 2026-11-29: Khách hàng yêu cầu nâng cấp toàn diện hiệu ứng bài Sóng Gió có chiều sâu, intro và phản ứng nhịp nhạc thay vì chỉ chữ tĩnh lặp lại; trước đó chỉ truyền editorial/size/portrait nên SongWaveWind không biết nhịp audioPulse hay tiêu đề bài, nay truyền đủ songTitle, artist, duration và audioPulse.
-    if (data.motionTheme === 'wave-wind') {
-      const styleKey = JSON.stringify([data.font, data.fontSize, data.textColor, data.accentColor, data.glow,
-        data.lyricMaxWidth, document.fonts.status]);
-      SongWaveWind.draw(ctx, sorted, t, W, H, styleKey,
-        (seg, style) => createLyricArtwork(seg, 'none', style),
-        data.waveEditorial?.portrait?.enabled ? {
-          editorial: data.waveEditorial,
-          size: Number(data.fontSize) || 62,
-          portrait: () => drawFixedNeonForeground(t),
-          songTitle: data.songTitle,
-          artist: data.artist,
-          duration: data.duration,
-          pulse: SongPulse.level(data, t),
-          audioPulse: data.audioPulse
-        } : undefined);
-      return;
-    }
-    if (data.motionTheme === 'percussion' && data.lyricMode === 'percussion' && data.kineticLyrics) {
-      drawPercussionTypography(sorted, t);
-      return;
-    }
     const visibleItems = [];
     const activeBacking = [];
     const tail = data.timedBackingVocals ? MIN_BACKING_DISPLAY + BACKING_DISSOLVE_DURATION : 0.45;
@@ -4335,7 +1902,7 @@
 
   function getTextStickerLines(st) {
     const raw = String(st.text || '').trim();
-    const fallback = recording() ? '' : 'Nhập văn bản mở đầu...';
+    const fallback = capturing() ? '' : 'Nhập văn bản mở đầu...';
     const content = raw || fallback;
     if (!content) return [];
     const spec = getStickerFontSpec(st.font);
@@ -4499,7 +2066,7 @@
 
       if (st.type === 'text') {
         const raw = String(st.text || '').trim();
-        if (!raw && recording()) continue;
+        if (!raw && capturing()) continue;
         const { lines, basePx, lineH, spec } = measureTextSticker(st);
         if (!lines.length) continue;
 
@@ -4542,7 +2109,7 @@
   }
 
   function drawStickerSelection(t) {
-    if (!selectedStickerId || recording()) return;
+    if (!selectedStickerId || capturing()) return;
     const st = stickers.find((x) => String(x.id) === String(selectedStickerId));
     if (!st || !isStickerVisible(st, t)) return;
     const box = getStickerBox(st);
@@ -4867,6 +2434,8 @@
 
   // 2026-11-16: Khách hàng phản hồi video xuất ra đăng lên YouTube chỉ tối đa được 720p mà không lên được 1080p; trước đó sizePreviewCanvas(true) đặt độ phân giải xuất là 1600×900 (nhỏ hơn chuẩn 1920×1080 nên bị YouTube hạ xuống bậc 720p) và thiếu khóa contentHint="detail" cùng bitrate 12Mbps cho Full HD, nên nâng độ phân giải xuất cố định lên 1920×1080 (EXPORT_W × EXPORT_H) và khóa không cho resize làm tụt độ phân giải khi đang ghi hình.
   let isExporting = false;
+  // Holds { cancelled } while an offline MP4 render is running, otherwise null.
+  let offlineExport = null;
   function sizePreviewCanvas(fullSize = false) {
     if ((recording() || isExporting) && !fullSize) return;
     const shownWidth = canvas.getBoundingClientRect().width || W;
@@ -4900,100 +2469,11 @@
     ctx.setTransform(canvas.width/W, 0, 0, canvas.height/H, 0, 0);
     ctx.save();
     ctx.clearRect(0, 0, W, H);
-    if (data.motionTheme === 'rising-phrase') {
-      if (background || motionBackground) drawBackground(t);
-      else RisingPhrase.backdrop(ctx, t);
-      const pulse = SongPulse.level(data, t);
-      RisingPhrase.spectrum(ctx, data, t, pulse);
-      drawFixedNeonForeground(t);
-      RisingPhrase.instrumentalWaves(ctx, data, t, pulse);
-      RisingPhrase.hornWaves(ctx, data, t);
-      drawStickers(t, 'behind');
-      RisingPhrase.draw(ctx, data, t, fontFamily());
-      drawStickers(t, 'front');
-      drawStickerSelection(t);
-      ctx.restore();
-      return;
-    }
-    if (data.motionTheme === 'battlefield-lyrics') {
-      if (data.battlefieldScene?.enabled) BattlefieldScene.draw(ctx, data, t);
-      else drawBackground(t);
-      HorizonWaves.draw(ctx, data, t);
-      BattlefieldScene.lyrics(ctx, data, t, fontFamily());
-      ctx.restore();
-      return;
-    }
-    if (data.motionTheme === 'road-lyrics') {
-      const roadView = RoadLyrics.view(ctx, data, t, fontFamily());
-      if (data.battlefieldScene?.enabled) BattlefieldScene.draw(ctx, data, t, roadView);
-      else drawBackground(t);
-      RoadLyrics.draw(ctx, data, t, fontFamily(), roadView);
-      ctx.restore();
-      return;
-    }
-    if (data.motionTheme === 'staircase-lyrics') {
-      const stairView = StaircaseLyrics.view(ctx, data, t, fontFamily());
-      if (data.battlefieldScene?.enabled) BattlefieldScene.draw(ctx, data, t, stairView);
-      else drawBackground(t);
-      StaircaseLyrics.draw(ctx, data, t, fontFamily(), stairView);
-      ctx.restore();
-      return;
-    }
-    if (data.motionTheme === 'vinyl-sleeve' && data.vinylLayout) {
-      VinylSleeve.draw(ctx, data, t, () => drawStickers(t, 'behind'));
-      drawStickers(t, 'front');
-      drawStickerSelection(t);
-      ctx.restore();
-      return;
-    }
     drawBackground(t);
-    if (data.motionTheme !== 'wave-wind' || !data.waveEditorial?.portrait?.enabled) drawFixedNeonForeground(t);
-    SpeakerLyrics.drawSpeakers(ctx, data, t);
-    // 2026-11-29: Khách hàng yêu cầu bài "Cứ Đi Rồi Sẽ Đến" có cảnh núi đồi và mặt biển, lời hát có bóng phản chiếu dưới mặt biển kèm hiệu ứng ngày/đêm, gió thổi và sóng xô; bổ sung nhánh theme coastal-horizon độc lập không ảnh hưởng các bài cũ.
-    if (data.motionTheme === 'coastal-horizon') {
-      CoastalHorizon.draw(ctx, data, t, W, H);
-      drawStickers(t, 'behind');
-      drawStickers(t, 'front');
-      drawStickerSelection(t);
-      ctx.restore();
-      return;
-    }
-    // 2026-11-30: Khách hàng yêu cầu dựng bài "Bạc Phận" bằng giao diện cảnh hiên nhà chiều thu hoa rơi và hiệu ứng lời hát code trực tiếp trên Canvas không cần ảnh tạo sẵn; tách nhánh motionTheme autumn-porch độc lập để không ảnh hưởng các bài khác.
-    if (data.motionTheme === 'autumn-porch' && window.AutumnPorch) {
-      AutumnPorch.draw(ctx, data, t, W, H);
-      drawStickers(t, 'behind');
-      drawStickers(t, 'front');
-      drawStickerSelection(t);
-      ctx.restore();
-      return;
-    }
-    if (data.motionTheme === 'sunset-memory') {
-      SunsetMemory.draw(ctx, data, t);
-      drawStickers(t, 'behind');
-      drawStickers(t, 'front');
-      drawStickerSelection(t);
-      ctx.restore();
-      return;
-    }
     drawWeather(t);
     drawBeatAccents(t);
-    const intro = data.intro;
-    const neonIntroActive = intro?.enabled && intro.style === 'neon' &&
-      t >= (Number(intro.start) || 0) && t < Number(intro.end);
-    if (!neonIntroActive && data.instrumentalVisuals !== false) drawInstrumental(t);
-    drawIntro(t);
     drawStickers(t, 'behind');
-    if (data.motionTheme === 'stone-shatter') StoneShatter.extras(ctx, data, t, fontFamily());
-    const danceSection = DanceEnsemble.active(data, t);
-    if (danceSection) {
-      DanceEnsemble.wave(ctx, data, t);
-      DanceEnsemble.draw(ctx, data, t);
-    }
-    if (!danceSection && ['city-vocal', 'sky-dissolve', 'telegram-dust'].includes(data.motionTheme) && data.instrumentalSpectrum) StoneShatter.spectrum(ctx, data, t);
-    drawNeonGaps(t);
-    if (data.remixDynamics?.enabled) RemixDynamics.music(ctx, data, t);
     drawWords(t);
-    if (data.remixDynamics?.enabled) RemixDynamics.lens(ctx, data, t);
     drawStickers(t, 'front');
     drawStickerSelection(t);
     ctx.restore();
@@ -5057,10 +2537,14 @@
   }
 
   function loop(stamp, fromWorker = false) {
+    if (offlineExport) {
+      if (!fromWorker) requestAnimationFrame(loop);
+      return;
+    }
     if (!lastStamp) lastStamp = stamp;
     const dt = Math.min(0.1, (stamp - lastStamp) / 1000);
     lastStamp = stamp;
-    if (playing && !pcmReady && !audioReady && !ytReady) {
+    if (playing && !pcmReady && !audioReady) {
       demoTime += dt;
       if (demoTime >= totalTime()) {
         demoTime = 0;
@@ -5422,9 +2906,6 @@
   $('copyAudioPathBtn')?.addEventListener('click', copyLoadedAudioPath);
   $('removeAudioBtn')?.addEventListener('click', () => removeAudio().catch(() => toast('Không thể gỡ bài hát.')));
   $('newProjectBtn')?.addEventListener('click', () => createNewProject().catch(() => toast('Không thể tạo dự án mới.')));
-  $('agentPackageBtn')?.addEventListener('click', () => exportAgentPackage().catch(() => toast('Không thể xuất gói agent.')));
-  $('libraryBtn')?.addEventListener('click', () => { $('libraryDialog')?.showModal(); refreshLibrary(); });
-  $('cleanupSelectedBtn')?.addEventListener('click', cleanupLibrary);
   $('debugLogBtn')?.addEventListener('click', () => {
     const output = $('debugLogText');
     if (output) output.textContent = debugEntries.length ? debugEntries.join('\n') : 'Chưa có log.';
@@ -5463,23 +2944,6 @@
     debugSpaceTimer = 0;
   });
 
-  // YouTube import controls
-  $('ytImportBtn').addEventListener('click', () => importYoutubeAudio($('ytUrlInput').value));
-  $('ytUrlInput').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      importYoutubeAudio($('ytUrlInput').value);
-    }
-  });
-  $('ytUrlInput').addEventListener('paste', (e) => {
-    setTimeout(() => {
-      const val = $('ytUrlInput').value.trim();
-      if (extractYoutubeId(val)) {
-        importYoutubeAudio(val);
-      }
-    }, 60);
-  });
-  $('useYtThumbBtn').addEventListener('click', applyYoutubeThumbnailAsBackground);
 
   audio.addEventListener('ended', () => {
     playing = false;
@@ -5903,23 +3367,20 @@
 
   $('importLrcBtn')?.addEventListener('click', () => $('lyricsDialog').showModal());
   $('cancelLrcBtn').addEventListener('click', () => $('lyricsDialog').close());
-  $('confirmLrcBtn').addEventListener('click', () => {
-    const s = $('lrcText').value.trim();
-    if (!s) {
-      toast('Hãy nhập ít nhất một dòng lời hát.');
-      return;
-    }
-    const rows = s.split(/\r?\n/).filter((x) => x.trim());
+  // Parses LRC text into timed rows; lines without a timestamp get NaN and are spaced later.
+  function parseLrcRows(text) {
+    const rows = text.split(/\r?\n/).filter((x) => x.trim());
     const parsed = [];
     for (const row of rows) {
       const m = row.match(/^\[(\d{1,2}:\d{2}(?:[.,]\d{1,3})?)\]\s*(.*)$/);
       if (m) parsed.push({ start: parseTime(m[1]), text: m[2] || '♪' });
       else if (!row.match(/^\[(ar|ti|al|by|offset):/i)) parsed.push({ start: NaN, text: row.trim() });
     }
-    if (!parsed.length) {
-      toast('Không tìm thấy lời bài hát hợp lệ.');
-      return;
-    }
+    return parsed;
+  }
+
+  // Replaces the project lyrics with the parsed rows and returns whether real timestamps were present.
+  function applyLrcRows(parsed) {
     const hasTimes = parsed.some((r) => Number.isFinite(r.start));
     let current = 0;
     for (const p of parsed) {
@@ -5932,7 +3393,7 @@
       start: p.start,
       end: i + 1 < parsed.length ? Math.max(p.start + 0.35, parsed[i + 1].start - 0.08) : p.start + 4,
       text: p.text,
-      mode: 'queue',
+      mode: data.lyricMode || 'queue',
       timingIn: 0.75,
       timingMid: 1.5,
       timingOut: 0.75
@@ -5942,6 +3403,21 @@
     buildList();
     persist();
     updateTransport(time());
+    return hasTimes;
+  }
+
+  $('confirmLrcBtn').addEventListener('click', () => {
+    const s = $('lrcText').value.trim();
+    if (!s) {
+      toast('Hãy nhập ít nhất một dòng lời hát.');
+      return;
+    }
+    const parsed = parseLrcRows(s);
+    if (!parsed.length) {
+      toast('Không tìm thấy lời bài hát hợp lệ.');
+      return;
+    }
+    const hasTimes = applyLrcRows(parsed);
     $('lyricsDialog').close();
     toast(`Đã nhập ${parsed.length} đoạn lời ${hasTimes ? 'theo mốc LRC' : 'mỗi đoạn 4 giây'}.`);
   });
@@ -5992,126 +3468,8 @@
     toast(`Đã tách theo dấu câu và xuống dòng: ${data.lyrics.length} cụm lời, tự vừa một dòng.`);
   }
 
-  // 2026-11-15: Khách hàng dùng tính năng mở dự án / khôi phục workspace có chứa sticker và GIF hoạt họa (như đoạn nhạc dạo); trước đó loadProjectMedia chỉ nạp nhạc và ảnh nền mà bỏ qua obj.media.stickers khiến animation không hiển thị, nên sửa để tải thêm danh sách sticker/GIF từ project JSON và đồng bộ vào bộ nhớ.
-  async function loadFixedNeonForeground(project) {
-    const request = ++fixedNeonRequest;
-    fixedNeonForeground = null;
-    const config = project.waveEditorial?.portrait ?? project.neonBiker;
-    if (!config?.enabled || !config.src) return;
-    const url = new URL(config.src, location.href);
-    if (url.origin !== location.origin) throw new Error('invalid foreground source');
-    const img = new Image();
-    await new Promise((resolve, reject) => {
-      img.onload = resolve; img.onerror = () => reject(new Error('missing neon foreground'));
-      img.src = url.href;
-    });
-    if (request !== fixedNeonRequest) return;
-    const width = Number(config.width) || 770;
-    fixedNeonForeground = {
-      img, type: 'image', x: Number(config.x) || 800, y: Number(config.y) || 548,
-      baseW: width, baseH: width * img.naturalHeight / img.naturalWidth, scale: 1,
-      beatGlow: config.beatGlow || null
-    };
-  }
 
-  function neonGapState(t) {
-    const config = data.neonInterludes, audio = data.neonSpectrum;
-    if (!config?.enabled || !audio?.segments?.length) return null;
-    const gap = audio.segments.find(s => t >= s.start && t < s.end);
-    if (!gap) return null;
-    const fade = Math.max(.2, Number(config.fade) || .65);
-    const opacity = smooth((t - gap.start) / fade) * smooth((gap.end - t) / fade);
-    if (opacity < .001) return null;
-    const frame = Math.max(0, (t - gap.start) * audio.fps);
-    const index = Math.min(gap.values.length - 1, Math.floor(frame));
-    const a = gap.values[index], b = gap.values[Math.min(index + 1, gap.values.length - 1)];
-    if (!a || !b) return null;
-    const blend = frame - Math.floor(frame);
-    const bands = a.map((v, i) => (v + (b[i] - v) * blend) / 255);
-    return { config, opacity, bands, start: gap.start, end: gap.end };
-  }
 
-  function neonWaveState(t) {
-    const config=data.neonInterludes,audio=data.neonSpectrum;
-    if(!config?.enabled)return null;
-    if(!config.persistWaves||!audio?.allValues?.length)return neonGapState(t);
-    const frame=Math.max(0,t*audio.fps),index=Math.min(audio.allValues.length-1,Math.floor(frame));
-    const a=audio.allValues[index],b=audio.allValues[Math.min(index+1,audio.allValues.length-1)];
-    const blend=frame-Math.floor(frame);
-    return {config,opacity:1,bands:a.map((v,i)=>(v+(b[i]-v)*blend)/255)};
-  }
-
-  function drawNeonGaps(t) {
-    const titleState = neonGapState(t),state = neonWaveState(t);
-    if (!state) return;
-    const { config, opacity, bands } = state;
-    const corners = config.corners || [[0, 0], [W, 0], [0, H], [W, H]];
-    const cornerSize = Math.min(280, Math.max(120, Number(config.cornerSize) || 220));
-    const count = bands.length * 2, step = cornerSize / count;
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    for (const [cx, cy] of corners) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(cx > W / 2 ? -1 : 1, cy > H / 2 ? -1 : 1);
-      for (let i = 0; i < count; i++) {
-        const x = (i + .5) * step;
-        const u = (i + .5) / count;
-        const band = Math.min(bands.length - 1, Math.floor(u * bands.length));
-        const value = clamp(bands[band], 0, 1);
-        const height = Math.max(2, (cornerSize - x) * (.16 + value * .84));
-        const color = 'rgb(255,' + Math.round(190 - u * 110) + ',' + Math.round(120 + u * 65) + ')';
-        ctx.fillStyle = color;
-        ctx.globalAlpha = opacity * (.18 + value * .35);
-        ctx.fillRect(x - step * .46, 0, step * .92, height + 3);
-        ctx.globalAlpha = opacity * (.65 + value * .35);
-        ctx.fillRect(x - step * .23, 0, step * .46, height);
-        ctx.fillStyle = '#ffedcb'; ctx.globalAlpha = opacity * (.3 + value * .5);
-        ctx.fillRect(x - step * .23, height - 2, step * .46, 2);
-      }
-      ctx.restore();
-    }
-    ctx.restore();
-    if(!titleState)return;
-    const titleOpacity=titleState.opacity;
-    const label = String(config.title || data.songTitle || '').toLocaleUpperCase('vi-VN');
-    if (!label) return;
-    const family = fontFamily(), requestedSize = Number(config.titleSize) || 124;
-    ctx.save(); ctx.globalAlpha = titleOpacity; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.font = '700 ' + requestedSize + 'px ' + family;
-    const size = requestedSize * Math.min(1, 1430 / Math.max(1, ctx.measureText(label).width));
-    ctx.font = '700 ' + size + 'px ' + family;
-    const y = Number(config.titleY) || 450;
-    ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(12,4,20,.9)';
-    ctx.shadowColor = 'rgba(8,2,18,.9)'; ctx.shadowBlur = 16; ctx.shadowOffsetY = 3;
-    ctx.strokeText(label, W / 2, y);
-    const fill = ctx.createLinearGradient(0, y - size / 2, 0, y + size / 2);
-    fill.addColorStop(0, '#fff4dc'); fill.addColorStop(.5, '#ffd3a8'); fill.addColorStop(1, '#ff7eb8');
-    ctx.fillStyle = fill; ctx.fillText(label, W / 2, y);
-    ctx.shadowBlur = 4; ctx.shadowOffsetY = 1; ctx.font = '600 25px ' + family;
-    ctx.fillStyle = '#ffe4d2'; ctx.globalAlpha = titleOpacity * .86;
-    ctx.fillText(config.subtitle || 'CHA CHA CHA REMIX', W / 2, y + size * .75);
-    ctx.restore();
-  }
-
-  function drawFixedNeonForeground(t) {
-    const st = fixedNeonForeground;
-    const foreground = data.waveEditorial?.portrait ?? data.neonBiker;
-    if (!foreground?.enabled || !st?.img) return;
-    const motion = foreground.motion;
-    const pulse = motion ? SongPulse.level(data, t) : 0;
-    const box = getStickerBox(motion ? {
-      ...st,
-      y: st.y - pulse * (Number(motion.lift) || 0),
-      scale: st.scale * (1 + pulse * (Number(motion.scale) || 0))
-    } : st);
-    ctx.save();
-    drawBeatStickerGlow(st, st.img, box, t);
-    const brightness = Number(foreground.brightness);
-    if (Number.isFinite(brightness)) ctx.filter = 'brightness(' + clamp(brightness, .2, 1) + ')';
-    ctx.drawImage(st.img, box.left, box.top, box.w, box.h);
-    ctx.restore();
-  }
 
   function clearMotionBackground() {
     motionBackgroundRequest++;
@@ -6176,15 +3534,6 @@
   }
 
   async function loadProjectMedia(obj) {
-    await loadInstrumentalDancers(obj.instrumentalDancers);
-    await loadFixedNeonForeground(obj);
-    await SpeakerLyrics.loadMedia(obj);
-    if (obj.battlefieldScene?.enabled) await BattlefieldScene.loadMedia(obj);
-    if (obj.instrumentalWaves?.enabled) await HorizonWaves.loadMedia(obj);
-    if (obj.motionTheme === 'road-lyrics') await RoadLyrics.loadMedia(obj);
-    if (obj.motionTheme === 'telegram-dust') await TelegramDust.loadMedia(obj);
-    // 2026-11-30: Khách hàng đưa ảnh chân dung ca sĩ tách nền cho bài "Bạc Phận" cần nạp sẵn trước khung đầu tiên để chữ 3D chạy mượt sau/trước ca sĩ không bị trễ hình; gọi AutumnPorch.loadMedia trong loadProjectMedia.
-    if (obj.motionTheme === 'autumn-porch' && window.AutumnPorch?.loadMedia) await AutumnPorch.loadMedia(obj);
     const media = obj.media || {};
     const localAsset = value => {
       if (!value) return null;
@@ -6213,15 +3562,7 @@
     if (audioUrl) {
       const result = await fetch(audioUrl);
       if (!result.ok) throw new Error('missing audio');
-      currentYtId = extractYoutubeId(obj._ytUrl || obj.youtubeUrl || obj.youtubeId || '');
-      if ($('ytUrlInput')) $('ytUrlInput').value = obj._ytUrl || obj.youtubeUrl || '';
-      await loadAudioBlob(await result.blob(), obj.songTitle || 'Nhạc remix', obj.artist || 'YouTube');
-      if (currentYtId) {
-        $('ytThumbImg').src = `https://i.ytimg.com/vi/${currentYtId}/hqdefault.jpg`;
-        $('ytTrackTitle').textContent = obj.songTitle || 'Nhạc remix';
-        $('ytTrackAuthor').textContent = obj.artist || 'YouTube';
-        $('ytPreviewCard').classList.remove('hidden');
-      }
+      await loadAudioBlob(await result.blob(), obj.songTitle || 'Nhạc', obj.artist || '');
     }
     const rawStickers = Array.isArray(media.stickers) ? media.stickers : (Array.isArray(obj.stickers) ? obj.stickers : null);
     if (rawStickers) {
@@ -6255,7 +3596,7 @@
               ...data,
               version: 3,
               textOverlays: projectTextOverlays(),
-              note: 'Media files are stored locally; re-upload or paste YouTube link when opening this project.'
+              note: 'Media files are stored locally; put them in the input folder when opening this project.'
             },
             null,
             2
@@ -6266,26 +3607,6 @@
       'nebula-lyric-project.json'
     )
   );
-
-  async function loadQuickExportProject(jsonPath, label) {
-    try {
-      pause();
-      const res = await fetch(jsonPath);
-      if (!res.ok) throw new Error('missing export json');
-      const obj = await res.json();
-      await applyProjectObject(obj);
-      setTime(0);
-      toast(`Đã chuyển sang: ${label}`);
-    } catch (err) {
-      toast(`Không thể mở ${label}`);
-    }
-  }
-  $('quickSong1Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/sao-minh-chua-nam-tay-nhau.json', 'Bài 1: Sao Mình Chưa Nắm Tay Nhau'));
-  $('quickSong2Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/den-khi-nao.json', 'Bài 2: Đến Khi Nào'));
-  $('quickSong3Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/di-ve-nha.json', 'Bài 3: Đi Về Nhà (Cha Cha Cha)'));
-  $('quickSong4Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/50-nam-ve-sau.json', 'Bài 4: 50 Năm Về Sau (Style Thazh × Đông Remix)'));
-  $('quickSong5Btn')?.addEventListener('click', () => loadQuickExportProject('/exports/bac-phan/project.json', 'Bài 5: Bạc Phận (Jack · K-ICM · Hiên Nhà Chiều Thu)'));
-  $('quickMedleyBtn')?.addEventListener('click', () => loadQuickExportProject('/exports/lien-khuc-2-bai.json', 'Liên Khúc 2 Bài Nối Tiếp'));
 
   $('loadProjectBtn').addEventListener('click', () => $('projectInput').click());
   async function applyProjectObject(obj) {
@@ -6324,7 +3645,7 @@
           timingOut: Math.max(0.1, Number(p.timingOut) || fallbackOut)
         }))
       };
-      if ((data.lyricMode === 'fall-dust' || data.remixDynamics?.enabled || ['city-vocal', 'sunset-memory', 'stone-shatter', 'sky-dissolve', 'telegram-dust', 'staircase-lyrics', 'road-lyrics', 'battlefield-lyrics', 'rising-phrase', 'wave-wind', 'coastal-horizon', 'autumn-porch'].includes(data.motionTheme)) && data.font === 'oswald') {
+      if (data.lyricMode === 'fall-dust' && data.font === 'oswald') {
         await document.fonts.load('700 82px "Studio Oswald"');
       }
       await loadProjectMedia(obj);
@@ -6361,20 +3682,62 @@
     }
   }
 
-  // Drag-drop media over canvas.
-  const canvasWrapper = document.querySelector('.preview-outer');
-  canvasWrapper.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    canvasWrapper.style.outline = '2px dashed #38bdf8';
-  });
-  canvasWrapper.addEventListener('dragleave', () => (canvasWrapper.style.outline = ''));
-  canvasWrapper.addEventListener('drop', (e) => {
-    e.preventDefault();
-    canvasWrapper.style.outline = '';
-    for (const f of e.dataTransfer.files) {
-      if (f.type.startsWith('image/')) useImage(f);
-      else if (f.type.startsWith('audio/')) useAudio(f);
+  // --- Drag and drop / file picker: uploads into input/ then rebuilds the timeline ---
+  const INPUT_FILE_PATTERN = /\.(mp3|m4a|wav|ogg|png|jpe?g|webp|lrc)$/i;
+  const dropOverlay = $('dropOverlay');
+  let dragDepth = 0;
+
+  async function uploadInputFiles(files) {
+    const accepted = files.filter((file) => INPUT_FILE_PATTERN.test(file.name));
+    if (!accepted.length) {
+      toast('Chỉ nhận file mp3, png/jpg và lrc.');
+      return;
     }
+    try {
+      for (const [index, file] of accepted.entries()) {
+        toast(`Đang tải lên ${index + 1}/${accepted.length}: ${file.name}`);
+        const response = await fetch(`${LOCAL_API_BASE}/api/input?name=${encodeURIComponent(file.name)}`, {
+          method: 'POST',
+          body: file
+        });
+        if (!response.ok) throw new Error(`${file.name} (HTTP ${response.status})`);
+      }
+    } catch (err) {
+      debugLog('input:upload-error', { message: err.message });
+      toast(`Không tải lên được: ${err.message}`);
+      return;
+    }
+    await loadInputFolder();
+  }
+
+  const carriesFiles = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
+  const setDropOverlay = (visible) => dropOverlay?.classList.toggle('hidden', !visible);
+
+  window.addEventListener('dragenter', (e) => {
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    setDropOverlay(true);
+  });
+  window.addEventListener('dragover', (e) => {
+    if (carriesFiles(e)) e.preventDefault();
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!carriesFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) setDropOverlay(false);
+  });
+  window.addEventListener('drop', (e) => {
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    setDropOverlay(false);
+    uploadInputFiles(Array.from(e.dataTransfer.files));
+  });
+  $('pickInputBtn')?.addEventListener('click', () => $('inputFilePicker').click());
+  $('inputFilePicker')?.addEventListener('change', (e) => {
+    uploadInputFiles(Array.from(e.target.files));
+    e.target.value = '';
   });
 
   async function ensureAudioRouting() {
@@ -6391,7 +3754,7 @@
 
   async function startRecord() {
     if (!pcmReady && !audioReady) {
-      toast('Hãy tải file nhạc hoặc dán link YouTube trước khi xuất video.');
+      toast('Hãy đặt file nhạc vào thư mục input trước khi xuất video.');
       return;
     }
     if (!window.MediaRecorder || !canvas.captureStream) {
@@ -6453,8 +3816,7 @@
         exportRecorder = null;
         sizePreviewCanvas();
         $('exportBtn').classList.remove('recording');
-        $('exportBtn').innerHTML =
-          '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg><span>Xuất video WebM</span>';
+        $('exportBtn').innerHTML = EXPORT_BUTTON_IDLE_HTML;
         $('previewStatus').textContent = 'LIVE PREVIEW';
         toast('Đã lưu video WebM 1080p Full HD thành công!');
       };
@@ -6493,7 +3855,96 @@
     } catch (e) {}
   }
 
-  $('exportBtn').addEventListener('click', () => (recording() ? stopRecord() : startRecord()));
+  const EXPORT_BUTTON_IDLE_HTML = $('exportBtn').innerHTML;
+  const EXPORT_FPS = 30;
+  const EXPORT_VIDEO_BITRATE = 8000000;
+  const EXPORT_AUDIO_BITRATE = 192000;
+
+  function formatDuration(totalSeconds) {
+    const seconds = Math.max(0, Math.round(totalSeconds));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
+  function buildOfflineExportOptions(progressHandler, state) {
+    return {
+      canvas,
+      drawFrame: (t) => drawScene(t),
+      audioBuffer: pcmBuffer,
+      width: EXPORT_W,
+      height: EXPORT_H,
+      fps: EXPORT_FPS,
+      videoBitrate: EXPORT_VIDEO_BITRATE,
+      audioBitrate: EXPORT_AUDIO_BITRATE,
+      onProgress: progressHandler,
+      shouldCancel: () => state.cancelled
+    };
+  }
+
+  function showExportProgress({ frame, total, elapsedMs }) {
+    const ratio = frame / total;
+    const remainingSeconds = ratio > 0.02 ? (elapsedMs / 1000) * (1 / ratio - 1) : NaN;
+    const eta = Number.isFinite(remainingSeconds) ? ` · còn ${formatDuration(remainingSeconds)}` : '';
+    $('exportBtn').textContent = `■ Đang xuất ${Math.round(ratio * 100)}%${eta} (bấm để huỷ)`;
+  }
+
+  // Renders every frame offline (faster than real time) and downloads an MP4.
+  async function startOfflineExport() {
+    const state = { cancelled: false };
+    offlineExport = state;
+    pause();
+    isExporting = true;
+    sizePreviewCanvas(true);
+    $('exportBtn').classList.add('recording');
+    $('previewStatus').textContent = '● ĐANG XUẤT MP4';
+    try {
+      const blob = await VideoExporter.render(buildOfflineExportOptions(showExportProgress, state));
+      if (blob) {
+        download(blob, 'nebula-lyric-video-1080p.mp4');
+        toast('Đã lưu video MP4 1080p Full HD thành công!');
+      } else {
+        toast('Đã huỷ xuất video.');
+      }
+    } catch (err) {
+      debugLog('export:offline-error', { message: err.message });
+      toast(`Không thể xuất video: ${err.message}`);
+    } finally {
+      offlineExport = null;
+      isExporting = false;
+      sizePreviewCanvas();
+      $('exportBtn').classList.remove('recording');
+      $('exportBtn').innerHTML = EXPORT_BUTTON_IDLE_HTML;
+      $('previewStatus').textContent = 'LIVE PREVIEW';
+      draw(time());
+    }
+  }
+
+  async function canExportOffline() {
+    if (!pcmReady || !pcmBuffer) return false;
+    return VideoExporter.isSupported(buildOfflineExportOptions(() => {}, { cancelled: false }));
+  }
+
+  async function handleExportClick() {
+    if (offlineExport) {
+      offlineExport.cancelled = true;
+      return;
+    }
+    if (recording()) {
+      stopRecord();
+      return;
+    }
+    if (!pcmReady && !audioReady) {
+      toast('Hãy đặt file nhạc vào thư mục input trước khi xuất video.');
+      return;
+    }
+    if (data.lyrics.length === 0) {
+      toast('Hãy nhập lời bài hát trước.');
+      return;
+    }
+    if (await canExportOffline()) startOfflineExport();
+    else startRecord();
+  }
+
+  $('exportBtn').addEventListener('click', handleExportClick);
   // 2026-11-15: Khách hàng cần khi tải lại trang (F5) sẽ hiển thị ngay dữ liệu chuẩn mới nhất từ workspace_state.json; trước đó beforeunload gọi persist() ghi đè dữ liệu cũ trong RAM lên localStorage với _updatedAt=Date.now() khiến bản cập nhật trên đĩa bị bỏ qua, nên không gọi persist() khi unload và luôn ưu tiên nạp từ /api/workspace.
   window.addEventListener('beforeunload', (e) => {
     if (recording()) {
@@ -6523,7 +3974,6 @@
       if (stateObj) {
         if (stateObj._selectedSegId) selectedSegId = String(stateObj._selectedSegId);
         if (stateObj._selectedStickerId) selectedStickerId = String(stateObj._selectedStickerId);
-        if (stateObj._ytUrl && $('ytUrlInput')) $('ytUrlInput').value = stateObj._ytUrl;
       }
 
       const [savedAudio, savedBg, savedStickers] = await Promise.all([
@@ -6540,13 +3990,6 @@
       }
       if (savedAudio && savedAudio.blob) {
         if (audioGeneration > 0) return;
-        currentYtId = savedAudio.ytId || null;
-        if (currentYtId && $('ytPreviewCard')) {
-          $('ytThumbImg').src = `https://i.ytimg.com/vi/${currentYtId}/hqdefault.jpg`;
-          $('ytTrackTitle').textContent = (savedAudio.displayTitle || '').replace(/\.[^.]+$/, '');
-          $('ytTrackAuthor').textContent = `${savedAudio.subLabel || 'YouTube'} · Khôi phục từ phiên trước`;
-          $('ytPreviewCard').classList.remove('hidden');
-        }
         await loadAudioBlob(savedAudio.blob, savedAudio.displayTitle || 'audio.m4a', savedAudio.subLabel, {
           skipSave: true
         });
@@ -6554,7 +3997,7 @@
     } catch (e) {}
   }
 
-  // Check local YouTube audio bridge status
+  // Check local studio server status
   fetch(`${LOCAL_API_BASE}/api/health`)
     .then((r) => r.ok && r.json())
     .then((d) => {
@@ -6571,7 +4014,8 @@
   applyData();
   setPlayingUI();
   updateTransport(time());
-  restoreWorkspaceFromCache().then(openRequestedProject).finally(() => { historyCurrent = historySnapshot(); historyReady = true; updateHistoryButtons(); });
+  $('rescanInputBtn')?.addEventListener('click', () => loadInputFolder());
+  restoreWorkspaceFromCache().then(openRequestedProject).then(loadInputFolder).finally(() => { historyCurrent = historySnapshot(); historyReady = true; updateHistoryButtons(); });
   sizePreviewCanvas();
   requestAnimationFrame(loop);
 

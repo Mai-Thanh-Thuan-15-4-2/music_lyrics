@@ -1,22 +1,18 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
 
 const PORT = Number(process.env.PORT) || 3456;
 const ROOT = __dirname;
-// 2026-11-07: Khách hàng cần lưu cache âm thanh local và lưu tiến trình làm việc lâu dài để tắt mở lại không phải tải hay làm lại từ đầu; trước đó lưu ở os.tmpdir() dễ bị xóa tạm thời, nay chuyển về thư mục .studio_cache ngay trong dự án.
 const CACHE_DIR = path.join(ROOT, '.studio_cache');
 const WORKSPACE_FILE = path.join(CACHE_DIR, 'workspace_state.json');
-const SERVER_LOG = path.join(CACHE_DIR, 'server.log');
+const INPUT_DIR = path.join(ROOT, 'input');
+const MAX_WORKSPACE_BYTES = 20 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
 
-function serverLog(message, details) {
-  try { fs.appendFileSync(SERVER_LOG, `[${new Date().toISOString()}] ${message}${details ? ` ${JSON.stringify(details)}` : ''}\n`, 'utf8'); } catch (e) {}
-}
-
-if (!fs.existsSync(CACHE_DIR)) {
-  fs.mkdirSync(CACHE_DIR, { recursive: true });
-}
+const AUDIO_EXTENSIONS = new Set(['.mp3', '.m4a', '.wav', '.ogg']);
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
+const LYRICS_EXTENSION = '.lrc';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -28,329 +24,204 @@ const MIME_TYPES = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
-  '.gif': 'image/gif',
   '.ico': 'image/x-icon',
+  '.ttf': 'font/ttf',
+  '.lrc': 'text/plain; charset=utf-8',
   '.mp3': 'audio/mpeg',
   '.m4a': 'audio/mp4',
-  '.webm': 'audio/webm',
   '.ogg': 'audio/ogg',
   '.wav': 'audio/wav'
 };
 
-function setCors(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range');
-  res.setHeader(
-    'Access-Control-Expose-Headers',
-    'X-Video-Title, X-Video-Author, X-Video-Id, X-Video-Duration, Content-Length, Content-Range'
-  );
+// Only these top-level entries are reachable over HTTP; everything else (server code, git data) stays private.
+const PUBLIC_ROOT_FILES = new Set([
+  'index.html', 'style.css', 'script.js', 'video-exporter.js', 'lyric-motion.js', 'song-pulse.js', 'telegram-dust.js',
+  'favicon.svg', 'logo.svg', 'icon.ico', 'manifest.json'
+]);
+const PUBLIC_DIRECTORIES = ['assets', 'input', 'vendor'];
+
+fs.mkdirSync(CACHE_DIR, { recursive: true });
+fs.mkdirSync(INPUT_DIR, { recursive: true });
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
 }
 
-function extractVideoId(input) {
-  const s = String(input || '').trim();
-  if (/^[a-zA-Z0-9_-]{11}$/.test(s)) return s;
-  try {
-    const u = new URL(s);
-    if (u.hostname.includes('youtu.be')) {
-      const id = u.pathname.split('/').filter(Boolean)[0];
-      if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
-    }
-    if (u.searchParams.has('v')) {
-      const id = u.searchParams.get('v');
-      if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
-    }
-    const parts = u.pathname.split('/').filter(Boolean);
-    const idx = parts.findIndex((p) => ['shorts', 'embed', 'live', 'v'].includes(p));
-    if (idx >= 0 && parts[idx + 1] && /^[a-zA-Z0-9_-]{11}$/.test(parts[idx + 1])) {
-      return parts[idx + 1];
-    }
-  } catch (e) {}
-  const m = s.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([a-zA-Z0-9_-]{11})/);
-  return m ? m[1] : null;
+function compareNames(a, b) {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 }
 
-function runYtDlp(args) {
-  return new Promise((resolve, reject) => {
-    const env = { ...process.env };
-    const extraFfmpeg = 'D:\\ffmpeg-8.0.1-essentials_build\\bin';
-    if (fs.existsSync(extraFfmpeg) && !String(env.PATH || '').includes(extraFfmpeg)) {
-      env.PATH = `${extraFfmpeg};${env.PATH || ''}`;
+// Groups the files in input/ by role so the studio can build its timeline from them.
+function listInputFiles() {
+  const names = fs.readdirSync(INPUT_DIR).filter((name) => !name.startsWith('.'));
+  const byExtension = (extensions) =>
+    names.filter((name) => extensions.has(path.extname(name).toLowerCase())).sort(compareNames);
+  const lyrics = names.filter((name) => path.extname(name).toLowerCase() === LYRICS_EXTENSION).sort(compareNames);
+  const toUrl = (name) => `/input/${encodeURIComponent(name)}`;
+  return {
+    audio: byExtension(AUDIO_EXTENSIONS).map((name) => ({ name, url: toUrl(name) })),
+    images: byExtension(IMAGE_EXTENSIONS).map((name) => ({ name, url: toUrl(name) })),
+    lyrics: lyrics.map((name) => ({ name, url: toUrl(name) }))
+  };
+}
+
+// Returns a safe file name for input/, or null when the name or extension is not allowed.
+function sanitizeInputName(rawName) {
+  const name = path.basename(String(rawName || '')).replace(/[\u0000-\u001f<>:"|?*\\]/g, '').trim();
+  const extension = path.extname(name).toLowerCase();
+  const allowed = AUDIO_EXTENSIONS.has(extension) || IMAGE_EXTENSIONS.has(extension) || extension === LYRICS_EXTENSION;
+  if (!name || name.startsWith('.') || !allowed) return null;
+  return name;
+}
+
+// Only one lyrics file is used, so a new .lrc replaces the previous ones.
+function removeExistingLyrics(exceptName) {
+  for (const existing of fs.readdirSync(INPUT_DIR)) {
+    if (path.extname(existing).toLowerCase() === LYRICS_EXTENSION && existing !== exceptName) {
+      fs.unlinkSync(path.join(INPUT_DIR, existing));
     }
-    const pythonCandidates = [
-      process.env.PYTHON,
-      'C:\\Users\\maith\\AppData\\Local\\Programs\\Python\\Python314\\python.exe',
-      'C:\\Users\\maith\\AppData\\Local\\Programs\\Python\\Python313\\python.exe',
-      'python'
-    ].filter(Boolean);
-    const pythonExe = pythonCandidates.find((candidate) => candidate === 'python' || fs.existsSync(candidate)) || 'python';
-    const proc = spawn(pythonExe, ['-m', 'yt_dlp', ...args], { env, windowsHide: true });
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => (stdout += d.toString()));
-    proc.stderr.on('data', (d) => (stderr += d.toString()));
-    proc.on('error', reject);
-    proc.on('close', (code) => {
-      if (code === 0) resolve(stdout.trim());
-      else reject(new Error(stderr.trim() || `yt-dlp exited with code ${code}`));
-    });
+  }
+}
+
+function handleInputUpload(req, res, reqUrl) {
+  const name = sanitizeInputName(reqUrl.searchParams.get('name'));
+  if (!name) {
+    sendJson(res, 400, { ok: false, error: 'unsupported file name or type' });
+    return;
+  }
+  const targetPath = path.join(INPUT_DIR, name);
+  const partialPath = `${targetPath}.part`;
+  const output = fs.createWriteStream(partialPath);
+  let received = 0;
+  let failed = false;
+  const fail = (status, message) => {
+    if (failed) return;
+    failed = true;
+    output.destroy();
+    fs.rm(partialPath, { force: true }, () => {});
+    sendJson(res, status, { ok: false, error: message });
+  };
+  req.on('data', (chunk) => {
+    received += chunk.length;
+    if (received > MAX_UPLOAD_BYTES) {
+      fail(413, 'file too large');
+      req.destroy();
+    }
+  });
+  req.on('error', () => fail(400, 'upload interrupted'));
+  output.on('error', (err) => {
+    console.error('Input upload failed:', err.message);
+    fail(500, 'cannot write file');
+  });
+  output.on('finish', () => {
+    if (failed) return;
+    try {
+      fs.renameSync(partialPath, targetPath);
+      if (path.extname(name).toLowerCase() === LYRICS_EXTENSION) removeExistingLyrics(name);
+      sendJson(res, 200, { ok: true, name });
+    } catch (err) {
+      console.error('Input upload finalize failed:', err.message);
+      fail(500, 'cannot save file');
+    }
+  });
+  req.pipe(output);
+}
+
+function handleWorkspace(req, res) {
+  if (req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    if (fs.existsSync(WORKSPACE_FILE)) fs.createReadStream(WORKSPACE_FILE).pipe(res);
+    else res.end('null');
+    return;
+  }
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { ok: false, error: 'method not allowed' });
+    return;
+  }
+  const chunks = [];
+  let received = 0;
+  let rejected = false;
+  req.on('data', (chunk) => {
+    received += chunk.length;
+    if (received > MAX_WORKSPACE_BYTES) {
+      rejected = true;
+      sendJson(res, 413, { ok: false, error: 'workspace state too large' });
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on('end', () => {
+    if (rejected) return;
+    try {
+      fs.writeFileSync(WORKSPACE_FILE, Buffer.concat(chunks).toString('utf8'), 'utf8');
+      sendJson(res, 200, { ok: true });
+    } catch (err) {
+      console.error('Workspace write failed:', err.message);
+      sendJson(res, 500, { ok: false, error: 'cannot write workspace state' });
+    }
   });
 }
 
-async function getYoutubeAudio(videoId) {
-  const metaPath = path.join(CACHE_DIR, `${videoId}.json`);
-  if (fs.existsSync(metaPath)) {
-    try {
-      const cached = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-      if (cached && cached.filePath && fs.existsSync(cached.filePath)) {
-        return cached;
-      }
-    } catch (e) {}
+// Resolves a request path to a file inside the allow-listed public area, or null.
+function resolvePublicFile(requestPath) {
+  const relPath = requestPath === '/' ? 'index.html' : requestPath.replace(/^\/+/, '');
+  const topLevel = relPath.split('/')[0];
+  const isPublic = PUBLIC_ROOT_FILES.has(relPath) || PUBLIC_DIRECTORIES.includes(topLevel);
+  if (!isPublic) return null;
+  const resolved = path.resolve(ROOT, relPath);
+  if (!resolved.startsWith(ROOT + path.sep)) return null;
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
+  return resolved;
+}
+
+function serveStatic(req, res, reqUrl) {
+  let requestPath;
+  try {
+    requestPath = decodeURIComponent(reqUrl.pathname);
+  } catch (err) {
+    res.writeHead(400);
+    res.end('Bad request');
+    return;
   }
-
-  const ytUrl = `https://www.youtube.com/watch?v=${videoId}`;
-  const outTemplate = path.join(CACHE_DIR, `${videoId}.%(ext)s`);
-
-  const infoRaw = await runYtDlp([
-    '--no-playlist',
-    '--no-warnings',
-    '-f',
-    'bestaudio[ext=m4a][abr<=160]/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio',
-    '--ppa',
-    'FixupM4a:-movflags +faststart',
-    '-o',
-    outTemplate,
-    '--print-json',
-    ytUrl
-  ]);
-
-  const lines = infoRaw.split(/\r?\n/).filter(Boolean);
-  const info = JSON.parse(lines[lines.length - 1]);
-  const ext = info.ext || 'm4a';
-  let filePath = info._filename || path.join(CACHE_DIR, `${videoId}.${ext}`);
-
-  if (!fs.existsSync(filePath)) {
-    const found = fs.readdirSync(CACHE_DIR).find((f) => f.startsWith(videoId + '.') && !f.endsWith('.json'));
-    if (found) filePath = path.join(CACHE_DIR, found);
+  const filePath = resolvePublicFile(requestPath);
+  if (!filePath) {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
   }
-
-  const meta = {
-    videoId,
-    title: info.title || `YouTube (${videoId})`,
-    author: info.uploader || info.channel || 'YouTube',
-    duration: Number(info.duration) || 0,
-    ext: path.extname(filePath).toLowerCase(),
-    filePath
-  };
-
-  fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), 'utf8');
-  return meta;
+  const mime = MIME_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
+  res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store' });
+  fs.createReadStream(filePath).pipe(res);
 }
 
 function createStudioServer() {
-  return http.createServer(async (req, res) => {
-    setCors(res);
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-
+  return http.createServer((req, res) => {
     const reqUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
     if (reqUrl.pathname === '/api/health') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: true, service: 'nebula-lyric-studio', cacheDir: CACHE_DIR }));
+      sendJson(res, 200, { ok: true, service: 'nebula-lyric-studio' });
       return;
     }
-
     if (reqUrl.pathname === '/api/workspace') {
-      if (req.method === 'GET') {
-        if (fs.existsSync(WORKSPACE_FILE)) {
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          fs.createReadStream(WORKSPACE_FILE).pipe(res);
-        } else {
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end('null');
-        }
-        return;
-      }
-      if (req.method === 'POST') {
-        let body = '';
-        req.on('data', (chunk) => {
-          body += chunk.toString();
-        });
-        req.on('end', () => {
-          try {
-            fs.writeFileSync(WORKSPACE_FILE, body, 'utf8');
-            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: true }));
-          } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(JSON.stringify({ ok: false, error: err.message }));
-          }
-        });
-        return;
-      }
-    }
-
-    if (reqUrl.pathname === '/api/library' && req.method === 'GET') {
-      const exportDir = path.join(ROOT, 'exports');
-      const files = fs.existsSync(exportDir) ? fs.readdirSync(exportDir).map((name) => {
-        const full = path.join(exportDir, name);
-        const stat = fs.statSync(full);
-        return { name, size: stat.size, updatedAt: stat.mtime.toISOString(), url: `/exports/${encodeURIComponent(name)}` };
-      }).filter((x) => /\.(json|mp4|webm|jpg|png|txt|zip)$/i.test(x.name)) : [];
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(files.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+      handleWorkspace(req, res);
       return;
     }
-
-    if (reqUrl.pathname === '/api/library/delete' && req.method === 'POST') {
-      let body = '';
-      req.on('data', (chunk) => (body += chunk.toString()));
-      req.on('end', () => {
-        try {
-          const names = JSON.parse(body).names;
-          if (!Array.isArray(names)) throw new Error('names must be an array');
-          for (const name of names) {
-            const safe = path.basename(String(name));
-            const full = path.join(ROOT, 'exports', safe);
-            if (full.startsWith(path.join(ROOT, 'exports')) && fs.existsSync(full)) fs.rmSync(full);
-          }
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true }));
-        } catch (err) {
-          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: err.message }));
-        }
-      });
-      return;
-    }
-
-    if (reqUrl.pathname === '/api/agent-package' && req.method === 'POST') {
-      serverLog('agent-package:start');
-      let body = '';
-      req.on('data', (chunk) => (body += chunk.toString()));
-      req.on('end', async () => {
-        const tempDir = path.join(CACHE_DIR, `agent-package-${Date.now()}`);
-        try {
-          const payload = JSON.parse(body);
-          serverLog('agent-package:payload', { hasAudio: Boolean(payload.audioBase64), audioName: payload.audioName });
-          fs.mkdirSync(tempDir, { recursive: true });
-          fs.writeFileSync(path.join(tempDir, 'project.json'), JSON.stringify(payload.project || {}, null, 2), 'utf8');
-          fs.writeFileSync(path.join(tempDir, 'PROMPT.txt'), String(payload.prompt || ''), 'utf8');
-          if (payload.audioBase64) fs.writeFileSync(path.join(tempDir, path.basename(payload.audioName || 'audio.m4a')), Buffer.from(payload.audioBase64, 'base64'));
-          const zipPath = `${tempDir}.zip`;
-          await new Promise((resolve, reject) => {
-            const ps = spawn('powershell', ['-NoProfile', '-Command', `Compress-Archive -Path ${JSON.stringify(tempDir + '\\*')} -DestinationPath ${JSON.stringify(zipPath)} -Force`], { windowsHide: true });
-            ps.on('error', reject); ps.on('close', (code) => code === 0 ? resolve() : reject(new Error(`Compress-Archive ${code}`)));
-          });
-          const stat = fs.statSync(zipPath);
-          res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': stat.size, 'Content-Disposition': 'attachment; filename="nebula-agent-package.zip"' });
-          serverLog('agent-package:done', { bytes: stat.size });
-          fs.createReadStream(zipPath).pipe(res).on('close', () => { fs.rmSync(tempDir, { recursive: true, force: true }); fs.rmSync(zipPath, { force: true }); });
-        } catch (err) {
-          serverLog('agent-package:error', { message: err.message });
-          fs.rmSync(tempDir, { recursive: true, force: true });
-          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: err.message }));
-        }
-      });
-      return;
-    }
-
-    if (reqUrl.pathname === '/api/agent-folder' && req.method === 'POST') {
-      let body = '';
-      req.on('data', (chunk) => (body += chunk.toString()));
-      req.on('end', () => {
-        try {
-          const payload = JSON.parse(body);
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-          const folder = path.join(ROOT, 'exports', `nebula-agent-package-${stamp}`);
-          fs.mkdirSync(folder, { recursive: true });
-          fs.writeFileSync(path.join(folder, 'project.json'), String(payload.projectJson || '{}'), 'utf8');
-          fs.writeFileSync(path.join(folder, 'PROMPT.txt'), String(payload.prompt || ''), 'utf8');
-          fs.writeFileSync(path.join(folder, path.basename(payload.audioName || 'audio.m4a')), Buffer.from(payload.audioBase64 || '', 'base64'));
-          serverLog('agent-folder:done', { folder });
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: true, folder }));
-        } catch (err) {
-          serverLog('agent-folder:error', { message: err.message });
-          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ ok: false, error: err.message }));
-        }
-      });
-      return;
-    }
-
-    if (reqUrl.pathname === '/api/youtube') {
-      const rawUrl = reqUrl.searchParams.get('url') || reqUrl.searchParams.get('v') || '';
-      const videoId = extractVideoId(rawUrl);
-      if (!videoId) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'Link YouTube không hợp lệ.' }));
-        return;
-      }
-
+    if (reqUrl.pathname === '/api/input' && req.method === 'GET') {
       try {
-        const meta = await getYoutubeAudio(videoId);
-        const stat = fs.statSync(meta.filePath);
-        const mime = MIME_TYPES[meta.ext] || 'audio/mp4';
-
-        res.setHeader('X-Video-Id', meta.videoId);
-        res.setHeader('X-Video-Title', encodeURIComponent(meta.title));
-        res.setHeader('X-Video-Author', encodeURIComponent(meta.author));
-        res.setHeader('X-Video-Duration', String(meta.duration || 0));
-        res.setHeader('Accept-Ranges', 'bytes');
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-
-        const range = req.headers.range;
-        if (range) {
-          const parts = range.replace(/bytes=/, '').split('-');
-          const start = parseInt(parts[0], 10);
-          const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
-          const chunkSize = end - start + 1;
-          res.writeHead(206, {
-            'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-            'Content-Length': chunkSize,
-            'Content-Type': mime
-          });
-          fs.createReadStream(meta.filePath, { start, end }).pipe(res);
-        } else {
-          res.writeHead(200, {
-            'Content-Length': stat.size,
-            'Content-Type': mime
-          });
-          fs.createReadStream(meta.filePath).pipe(res);
-        }
+        sendJson(res, 200, listInputFiles());
       } catch (err) {
-        console.error('YouTube extract error:', err.message);
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: 'Không thể tách âm thanh từ video này.', detail: err.message }));
+        console.error('Input listing failed:', err.message);
+        sendJson(res, 500, { ok: false, error: 'cannot read input folder' });
       }
       return;
     }
-
-    // Static files
-    let relPath = decodeURIComponent(reqUrl.pathname);
-    if (relPath === '/') relPath = '/index.html';
-    const safePath = path.normalize(path.join(ROOT, relPath));
-    if (!safePath.startsWith(ROOT)) {
-      res.writeHead(403);
-      res.end('Forbidden');
+    if (reqUrl.pathname === '/api/input' && req.method === 'POST') {
+      handleInputUpload(req, res, reqUrl);
       return;
     }
-
-    if (fs.existsSync(safePath) && fs.statSync(safePath).isFile()) {
-      const ext = path.extname(safePath).toLowerCase();
-      res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-      fs.createReadStream(safePath).pipe(res);
-    } else {
-      res.writeHead(404);
-      res.end('Not found');
-    }
+    serveStatic(req, res, reqUrl);
   });
 }
 
@@ -359,7 +230,6 @@ function startStudioServer(port = PORT) {
     const srv = createStudioServer();
     srv.on('error', (err) => {
       if (err.code === 'EADDRINUSE') {
-        // Already running on this port
         resolve({ port, alreadyRunning: true });
       } else {
         console.error('Server error:', err);

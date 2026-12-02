@@ -1,14 +1,17 @@
 # Dependencies
 node_modules/
 
-# Cache & virtual env
-.studio_cache/*
-!.studio_cache/workspace_state.json
+# Local studio cache
+.studio_cache/
 
-# Exported video renders
-exports/*.mp4
+# User media dropped into input/
+input/*
+!input/.gitkeep
 
-# Temporary logs & zip packages
+# Rendered output
+exports/
+
+# Logs and archives
 *.log
 *.zip
 

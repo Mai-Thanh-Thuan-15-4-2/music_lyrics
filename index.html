@@ -50,11 +50,9 @@
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Lưu JSON
       </button>
-      <button class="btn btn-ghost" id="agentPackageBtn" type="button">Gói agent</button>
-      <button class="btn btn-ghost" id="libraryBtn" type="button">Phiên bản</button>
       <button class="btn btn-primary" id="exportBtn" type="button">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
-        <span>Xuất video WebM</span>
+        <span>Xuất video MP4</span>
       </button>
     </div>
   </header>
@@ -74,7 +72,7 @@
           <div class="preview-outer">
             <canvas id="scene" width="1920" height="1080" aria-label="Khung xem trước hoạt ảnh lời bài hát"></canvas>
             <button type="button" class="preview-play" id="overlayPlay" title="Phát / Tạm dừng">▶</button>
-            <div class="preview-tip">Click khung hình để Phát / Tạm dừng · Kéo thả ảnh &amp; nhạc trực tiếp</div>
+            <div class="preview-tip">Click khung hình để Phát / Tạm dừng · Kéo thả mp3, ảnh, lrc vào trang</div>
           </div>
         </div>
 
@@ -262,38 +260,15 @@
 
       <section class="section section-pad">
         <div class="section-header">
-          <h2 class="section-title">Nguồn nhạc &amp; hình nền</h2>
+          <h2 class="section-title">Nhạc, ảnh &amp; lời</h2>
           <span class="section-hint">MEDIA</span>
         </div>
 
-        <div class="yt-import-box">
-          <label class="yt-label" for="ytUrlInput">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="#ff4d6d"><path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/></svg>
-            YouTube Audio
-          </label>
-          <div class="yt-input-row">
-            <input
-              type="url"
-              id="ytUrlInput"
-              class="input yt-input"
-              placeholder="Dán link YouTube..."
-              autocomplete="off"
-            />
-            <button type="button" class="btn btn-galaxy" id="ytImportBtn">
-              <span id="ytBtnText">Lấy nhạc</span>
-            </button>
-          </div>
-
-          <div class="yt-preview-card hidden" id="ytPreviewCard">
-            <img id="ytThumbImg" class="yt-thumb" src="" alt="YouTube thumbnail" />
-            <div class="yt-info">
-              <div class="yt-track-title" id="ytTrackTitle">Đang tải thông tin...</div>
-              <div class="yt-track-sub" id="ytTrackAuthor">YouTube Audio</div>
-            </div>
-            <button type="button" class="btn btn-small" id="useYtThumbBtn" title="Đặt ảnh bìa video làm hình nền">
-              Dùng bìa
-            </button>
-          </div>
+        <div class="input-panel">
+          <pre class="input-summary" id="inputSummary">Kéo thả file mp3, ảnh và một file .lrc vào trang, hoặc đặt chúng vào thư mục input.</pre>
+          <button type="button" class="btn btn-galaxy" id="pickInputBtn">Chọn hoặc kéo thả file (mp3, png, jpg, lrc)</button>
+          <button type="button" class="btn btn-small" id="rescanInputBtn">Quét lại thư mục input</button>
+          <input class="hidden-input" type="file" id="inputFilePicker" accept=".mp3,.m4a,.wav,.ogg,.png,.jpg,.jpeg,.webp,.lrc" multiple />
         </div>
 
         <div class="media-grid">
@@ -351,37 +326,10 @@
     </aside>
   </div>
 
-  <section class="section section-pad bottom-song-list" aria-label="Danh sách bài hát có sẵn">
-    <div class="section-header" style="margin-bottom:12px">
-      <h2 class="section-title">Danh sách nhạc</h2>
-      <span class="section-hint">CHUYỂN NHANH BÀI HÁT</span>
-    </div>
-    <div class="song-list-grid">
-      <button class="btn btn-ghost song-list-btn" id="quickSong1Btn" type="button" title="Mở Bài 1: Sao Mình Chưa Nắm Tay Nhau">
-        🎵 Bài 1: Sao Mình Chưa Nắm Tay Nhau (Cha Cha Cha Remix)
-      </button>
-      <button class="btn btn-ghost song-list-btn" id="quickSong2Btn" type="button" title="Mở Bài 2: Đến Khi Nào">
-        🔥 Bài 2: Đến Khi Nào (ChaChaCha Remix · Mặt Trời Ngừng Chiếu)
-      </button>
-      <button class="btn btn-ghost song-list-btn" id="quickSong3Btn" type="button" title="Mở Bài 3: Đi Về Nhà - Đen Vâu × JustaTee">
-        🏡 Bài 3: Đi Về Nhà (Đen Vâu × JustaTee · Nhạc Sống Thôn Quê Cha Cha Cha)
-      </button>
-      <button class="btn btn-ghost song-list-btn" id="quickSong4Btn" type="button" title="Mở Bài 4: 50 Năm Về Sau - Thiện ND">
-        ⏳ Bài 4: 50 Năm Về Sau (Thiện ND · Style Thazh × Đông Remix)
-      </button>
-      <button class="btn btn-ghost song-list-btn" id="quickSong5Btn" type="button" title="Mở Bài 5: Bạc Phận - Jack · K-ICM">
-        🌸 Bài 5: Bạc Phận (Jack · K-ICM · Hiên Nhà Chiều Thu)
-      </button>
-      <button class="btn btn-ghost song-list-btn" id="quickMedleyBtn" type="button" title="Mở Liên Khúc 2 Bài Nối Tiếp">
-        🎧 Liên Khúc 2 Bài (Sao Mình Chưa Nắm Tay Nhau × Đến Khi Nào)
-      </button>
-    </div>
-  </section>
-
   <footer class="footer">
     <span>NEBULA LYRIC STUDIO</span>
     <span>·</span>
-    <span>Xử lý trực tiếp trên trình duyệt &amp; hỗ trợ xuất WebM 1080p Full HD 30fps</span>
+    <span>Xử lý trực tiếp trên trình duyệt &amp; xuất MP4 1080p Full HD 30fps</span>
   </footer>
 </div>
 
@@ -400,52 +348,23 @@
 </dialog>
 
 <input class="hidden-input" id="projectInput" type="file" accept="application/json,.json" />
-<div id="ytHiddenMount" class="hidden-input" aria-hidden="true"></div>
 <div id="stickerDomMount" style="position:fixed;left:0;top:0;width:2px;height:2px;opacity:0.001;pointer-events:none;overflow:hidden;z-index:-1" aria-hidden="true"></div>
+<div class="drop-overlay hidden" id="dropOverlay" aria-hidden="true">Thả file mp3, png, jpg hoặc lrc vào đây</div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
-<dialog id="libraryDialog" class="library-dialog">
-  <form method="dialog" class="library-panel">
-    <div class="section-header"><h2 class="section-title">Thư viện phiên bản</h2><button class="btn btn-small">Đóng</button></div>
-    <div id="libraryList" class="library-list">Đang tải...</div>
-    <div class="library-actions"><button type="button" class="btn btn-danger" id="cleanupSelectedBtn">Dọn mục đã chọn</button></div>
-  </form>
-</dialog>
-<dialog id="debugDialog" class="library-dialog">
-  <form method="dialog" class="library-panel">
+<dialog id="debugDialog" class="debug-dialog">
+  <form method="dialog" class="debug-panel">
     <div class="section-header"><h2 class="section-title">Debug log</h2><button class="btn btn-small">Đóng</button></div>
     <pre id="debugLogText" class="debug-log-text">Chưa có log.</pre>
-    <div class="library-actions"><button type="button" class="btn btn-small" id="clearDebugLogBtn">Xóa log</button></div>
+    <div class="debug-actions"><button type="button" class="btn btn-small" id="clearDebugLogBtn">Xóa log</button></div>
   </form>
 </dialog>
 <audio id="audio" preload="auto"></audio>
 
+<script src="vendor/mp4-muxer.js"></script>
+<script src="video-exporter.js"></script>
 <script src="lyric-motion.js"></script>
-<script src="vinyl-sleeve.js"></script>
-<script src="city-vocal.js"></script>
-<script src="sky-lyrics.js"></script>
-<script src="song-wave-wind.js"></script>
 <script src="telegram-dust.js"></script>
-<script src="speaker-lyrics.js"></script>
-<script src="ufo-lyrics.js"></script>
-<script src="split-fall-lyrics.js"></script>
-<script src="horizon-waves.js?v=3"></script>
-<script src="lyric-fireworks.js"></script>
-<script src="lyric-confetti.js"></script>
-<script src="rising-phrase.js"></script>
-<script src="lyric-arc.js"></script>
-<script src="lyric-scroll.js"></script>
-<script src="lyric-wheel.js"></script>
-<script src="falling-lyrics.js"></script>
-<script src="battlefield-scene.js"></script>
-<script src="staircase-lyrics.js"></script>
-<script src="road-lyrics.js"></script>
 <script src="song-pulse.js"></script>
-<script src="dance-ensemble.js"></script>
-<script src="stone-shatter.js"></script>
-<script src="sunset-memory.js?v=10"></script>
-<script src="coastal-horizon.js"></script>
-<script src="autumn-porch.js?v=outro-listening-4"></script>
-<script src="remix-dynamics.js"></script>
 <script src="script.js"></script>
 </body>
 </html>
